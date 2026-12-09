@@ -66,7 +66,7 @@ async function postClientUpload(body, headers = {}) {
 function validClientPayload(overrides = {}) {
   return JSON.stringify({
     id: RECORDING_ID,
-    day: 3,
+    lessonKey: "3.2",
     duration: 42,
     mime: "video/webm",
     checksum: CHECKSUM,
@@ -102,7 +102,7 @@ test("rejects invalid recording details even when authenticated", async () => {
       type: "blob.generate-client-token",
       payload: {
         pathname: `recordings/${RECORDING_ID}`,
-        clientPayload: validClientPayload({ day: 0 }),
+        clientPayload: validClientPayload({ lessonKey: "0" }),
         multipart: false,
       },
     },
@@ -131,7 +131,7 @@ test("issues a client token for a valid authenticated request", async () => {
 test("persists the recording once the upload-completed webhook is verified", async () => {
   const tokenPayload = JSON.stringify({
     id: RECORDING_ID,
-    day: 3,
+    lessonKey: "3.2",
     duration: 42,
     mime: "video/webm",
     checksum: CHECKSUM,
@@ -178,10 +178,11 @@ test("persists the recording once the upload-completed webhook is verified", asy
     response: "ok",
   });
   assert.equal(recordingInserts.length, 1);
-  const [id, userId, day, mime, duration, size, checksum] = recordingInserts[0];
+  const [id, userId, day, lessonKey, mime, duration, size, checksum] = recordingInserts[0];
   assert.equal(id, RECORDING_ID);
   assert.equal(userId, USER.id);
   assert.equal(day, 3);
+  assert.equal(lessonKey, "3.2");
   assert.equal(mime, "video/webm");
   assert.equal(duration, 42);
   assert.equal(size, 12345);
@@ -191,7 +192,7 @@ test("persists the recording once the upload-completed webhook is verified", asy
 test("rejects the recording when storage omits a content-length header", async () => {
   const tokenPayload = JSON.stringify({
     id: RECORDING_ID,
-    day: 3,
+    lessonKey: "3.2",
     duration: 42,
     mime: "video/webm",
     checksum: CHECKSUM,

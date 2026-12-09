@@ -3,7 +3,13 @@ const { createHash } = require("node:crypto");
 const express = require("express");
 const { del, put } = require("@vercel/blob");
 const { handleUpload } = require("@vercel/blob/client");
-const { corePracticeLoop, days } = require("./data/courseSeed");
+const {
+  corePracticeLoop,
+  curriculumLessons,
+  findLesson,
+  legacyLesson,
+  modules,
+} = require("./data/courseSeed");
 const { all, get, initDb, isPostgres, run } = require("./db");
 const {
   createSession,
@@ -17,6 +23,48 @@ const {
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+
+function progressFields(row) {
+  return {
+    status: row?.status || "not_started",
+    notes: row?.notes || "",
+    selfRating: row?.self_rating ?? null,
+    completedAt: row?.completed_at ?? null,
+    updatedAt: row?.updated_at ?? null,
+  };
+}
+
+function lessonPayload(lesson, row) {
+  return {
+    key: lesson.key,
+    kind: lesson.kind,
+    title: lesson.title,
+    displayTitle: lesson.displayTitle || lesson.title,
+    pillar: lesson.pillar,
+    category: lesson.category,
+    legacyDay: lesson.legacyDay,
+    focus: lesson.focus,
+    presentation: lesson.presentation,
+    exerciseDuration: lesson.exerciseDuration,
+    durationSeconds: lesson.durationSeconds,
+    exercise: lesson.exercise,
+    reflection: lesson.reflection,
+    resources: lesson.resources,
+    progress: progressFields(row),
+  };
+}
+
+async function ensureProgress(userId) {
+  for (const lesson of [...curriculumLessons(), legacyLesson]) {
+    await run(
+      `INSERT INTO user_progress
+        (user_id, day, lesson_key, status, notes, self_rating, completed_at, updated_at)
+       VALUES (?, ?, ?, 'not_started', '', NULL, NULL, CURRENT_TIMESTAMP)
+       ON CONFLICT (user_id, lesson_key) DO NOTHING`,
+      [userId, lesson.legacyDay, lesson.key],
+    );
+  }
+}
 
 // Fixed local account so contributors can sign in without registering. See README "Mock user".
 const MOCK_USER = {
@@ -125,12 +173,11 @@ app.post("/api/recordings/client-upload", async (req, res) => {
         const user = await currentUser(req);
         if (!user) throw new Error("Please sign in to continue.");
         const recording = JSON.parse(clientPayload || "{}");
+        const lesson = findLesson(recording.lessonKey);
         if (
           pathname !== `recordings/${recording.id}` ||
           !validRecordingId(recording.id) ||
-          !Number.isInteger(recording.day) ||
-          recording.day < 1 ||
-          recording.day > 10 ||
+          !lesson ||
           (recording.duration !== null &&
             (!Number.isInteger(recording.duration) ||
               recording.duration < 1 ||
@@ -173,14 +220,16 @@ app.post("/api/recordings/client-upload", async (req, res) => {
           });
           throw new Error("Uploaded recording details did not match the request.");
         }
+        const lesson = findLesson(recording.lessonKey);
         await run(
           `INSERT INTO user_recordings
-            (id, user_id, day, mime_type, duration_seconds, size_bytes, checksum, blob_url, blob_pathname)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`,
+            (id, user_id, day, lesson_key, mime_type, duration_seconds, size_bytes, checksum, blob_url, blob_pathname)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`,
           [
             recording.id,
             recording.userId,
-            recording.day,
+            lesson.legacyDay,
+            lesson.key,
             recording.mime,
             recording.duration,
             size,
@@ -219,63 +268,40 @@ app.get("/api/config", (req, res) => {
 
 app.get("/api/course", async (req, res) => {
   try {
-    for (const day of days)
-      await run(
-        `INSERT INTO user_progress (user_id, day, status, notes, self_rating, completed_at, updated_at)
-         VALUES (?, ?, 'not_started', '', NULL, NULL, CURRENT_TIMESTAMP)
-         ON CONFLICT (user_id, day) DO NOTHING`,
-        [req.user.id, day.day],
-      );
-    const rows = await all(`
-      SELECT
-        c.day,
-        c.title,
-        c.focus,
-        c.presentation,
-        c.exercise_duration,
-        c.exercise_json,
-        c.reflection_json,
-        p.status,
-        p.notes,
-        p.self_rating,
-        p.completed_at,
-        p.updated_at
-      FROM course_days c
-      LEFT JOIN user_progress p ON p.day = c.day AND p.user_id = ?
-      ORDER BY c.day ASC
-    `, [req.user.id]);
-
-    const data = rows.map((row) => ({
-      day: row.day,
-      title: row.title,
-      focus: row.focus,
-      presentation: row.presentation,
-      exerciseDuration: row.exercise_duration,
-      exercise: JSON.parse(row.exercise_json),
-      reflection: JSON.parse(row.reflection_json),
-      resources: days.find((day) => day.day === row.day)?.resources || [],
-      progress: {
-        status: row.status,
-        notes: row.notes,
-        selfRating: row.self_rating,
-        completedAt: row.completed_at,
-        updatedAt: row.updated_at,
-      },
-    }));
-
-    const stats = await get(`
-      SELECT
-        COUNT(*) AS total_days,
-        SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed_days
-      FROM user_progress WHERE user_id = ?
-    `, [req.user.id]);
-
+    await ensureProgress(req.user.id);
+    const rows = await all(
+      `SELECT * FROM user_progress WHERE user_id = ?`,
+      [req.user.id],
+    );
+    const byKey = new Map(rows.map((row) => [row.lesson_key, row]));
+    const lessons = curriculumLessons();
+    const completedLessons = lessons.filter(
+      (lesson) => byKey.get(lesson.key)?.status === "completed",
+    ).length;
     return res.json({
       corePracticeLoop,
-      days: data,
+      modules: modules.map((module) => ({
+        slug: module.slug,
+        number: module.number,
+        title: module.title,
+        pillar: module.pillar,
+        summary: module.summary,
+        lessons: module.lessons.map((lesson) =>
+          lessonPayload(lesson, byKey.get(lesson.key)),
+        ),
+      })),
+      legacyLesson: lessonPayload(legacyLesson, byKey.get(legacyLesson.key)),
       stats: {
-        totalDays: stats.total_days || 0,
-        completedDays: stats.completed_days || 0,
+        totalLessons: lessons.length,
+        completedLessons,
+        byPillar: modules.map((module) => ({
+          pillar: module.pillar,
+          slug: module.slug,
+          total: module.lessons.length,
+          completed: module.lessons.filter(
+            (lesson) => byKey.get(lesson.key)?.status === "completed",
+          ).length,
+        })),
       },
     });
   } catch (err) {
@@ -283,14 +309,14 @@ app.get("/api/course", async (req, res) => {
   }
 });
 
-app.put("/api/progress/:day", async (req, res) => {
+app.put("/api/progress/:lessonKey", async (req, res) => {
   try {
-    const day = Number(req.params.day);
+    const lesson = findLesson(req.params.lessonKey);
     const { status, notes, selfRating } = req.body;
     const validStatuses = new Set(["not_started", "in_progress", "completed"]);
 
-    if (!Number.isInteger(day) || day < 1 || day > 10) {
-      return res.status(400).json({ error: "Invalid day" });
+    if (!lesson) {
+      return res.status(400).json({ error: "Invalid lesson" });
     }
 
     if (!validStatuses.has(status)) {
@@ -310,6 +336,7 @@ app.put("/api/progress/:day", async (req, res) => {
         .json({ error: "selfRating must be between 1 and 10" });
     }
 
+    await ensureProgress(req.user.id);
     const completedAt = status === "completed" ? "CURRENT_TIMESTAMP" : "NULL";
     await run(
       `
@@ -319,12 +346,15 @@ app.put("/api/progress/:day", async (req, res) => {
           self_rating = ?,
           completed_at = ${completedAt},
           updated_at = CURRENT_TIMESTAMP
-      WHERE user_id = ? AND day = ?
+      WHERE user_id = ? AND lesson_key = ?
     `,
-      [status, String(notes || ""), ratingValue, req.user.id, day],
+      [status, String(notes || ""), ratingValue, req.user.id, lesson.key],
     );
 
-    const updated = await get(`SELECT * FROM user_progress WHERE user_id = ? AND day = ?`, [req.user.id, day]);
+    const updated = await get(
+      `SELECT * FROM user_progress WHERE user_id = ? AND lesson_key = ?`,
+      [req.user.id, lesson.key],
+    );
     return res.json(updated);
   } catch (err) {
     return res.status(500).json({ error: err.message });
@@ -333,9 +363,9 @@ app.put("/api/progress/:day", async (req, res) => {
 
 app.post("/api/logs", async (req, res) => {
   try {
-    const { day, durationMinutes, energyLevel, confidenceLevel, notes } =
+    const { lessonKey, durationMinutes, energyLevel, confidenceLevel, notes } =
       req.body;
-    const parsedDay = Number(day);
+    const lesson = findLesson(lessonKey);
     const parsedDuration = Number(durationMinutes);
     const parsedEnergy =
       energyLevel === undefined || energyLevel === null
@@ -346,8 +376,8 @@ app.post("/api/logs", async (req, res) => {
         ? null
         : Number(confidenceLevel);
 
-    if (!Number.isInteger(parsedDay) || parsedDay < 1 || parsedDay > 10) {
-      return res.status(400).json({ error: "Invalid day" });
+    if (!lesson) {
+      return res.status(400).json({ error: "Invalid lesson" });
     }
     if (
       !Number.isInteger(parsedDuration) ||
@@ -380,12 +410,13 @@ app.post("/api/logs", async (req, res) => {
     const result = await run(
       `
       INSERT INTO user_practice_logs
-      (user_id, day, duration_minutes, energy_level, confidence_level, notes, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)${isPostgres ? " RETURNING id" : ""}
+      (user_id, day, lesson_key, duration_minutes, energy_level, confidence_level, notes, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)${isPostgres ? " RETURNING id" : ""}
     `,
       [
         req.user.id,
-        parsedDay,
+        lesson.legacyDay,
+        lesson.key,
         parsedDuration,
         parsedEnergy,
         parsedConfidence,
@@ -405,15 +436,16 @@ app.post("/api/logs", async (req, res) => {
 
 app.get("/api/logs", async (req, res) => {
   try {
-    const day = req.query.day ? Number(req.query.day) : null;
-    if (day !== null && (!Number.isInteger(day) || day < 1 || day > 10)) {
-      return res.status(400).json({ error: "Invalid day query parameter" });
+    const lesson =
+      req.query.lesson === undefined ? null : findLesson(req.query.lesson);
+    if (req.query.lesson !== undefined && !lesson) {
+      return res.status(400).json({ error: "Invalid lesson" });
     }
 
-    const logs = day
+    const logs = lesson
       ? await all(
-          `SELECT * FROM user_practice_logs WHERE user_id = ? AND day = ? ORDER BY id DESC`,
-          [req.user.id, day],
+          `SELECT * FROM user_practice_logs WHERE user_id = ? AND lesson_key = ? ORDER BY id DESC`,
+          [req.user.id, lesson.key],
         )
       : await all(
           `SELECT * FROM user_practice_logs WHERE user_id = ? ORDER BY id DESC`,
@@ -427,18 +459,19 @@ app.get("/api/logs", async (req, res) => {
 });
 
 const recordingFields =
-  "id, day, mime_type, duration_seconds, size_bytes, created_at";
+  "id, day, lesson_key, mime_type, duration_seconds, size_bytes, created_at";
 
 app.get("/api/recordings", async (req, res) => {
-  const day = req.query.day === undefined ? null : Number(req.query.day);
-  if (day !== null && (!Number.isInteger(day) || day < 1 || day > 10)) {
-    return res.status(400).json({ error: "Invalid day" });
+  const lesson =
+    req.query.lesson === undefined ? null : findLesson(req.query.lesson);
+  if (req.query.lesson !== undefined && !lesson) {
+    return res.status(400).json({ error: "Invalid lesson" });
   }
   try {
     res.json(
       await all(
-        `SELECT ${recordingFields} FROM user_recordings WHERE user_id = ?${day === null ? "" : " AND day = ?"} ORDER BY created_at DESC, id DESC`,
-        day === null ? [req.user.id] : [req.user.id, day],
+        `SELECT ${recordingFields} FROM user_recordings WHERE user_id = ?${lesson ? " AND lesson_key = ?" : ""} ORDER BY created_at DESC, id DESC`,
+        lesson ? [req.user.id, lesson.key] : [req.user.id],
       ),
     );
   } catch (error) {
@@ -449,7 +482,7 @@ app.get("/api/recordings", async (req, res) => {
 app.put(
   "/api/recordings/:id",
   (req, res, next) => {
-    const day = Number(req.query.day);
+    const lesson = findLesson(req.query.lesson);
     const mime = (req.get("Content-Type") || "")
       .split(";")[0]
       .trim()
@@ -458,9 +491,7 @@ app.put(
       req.query.duration === undefined ? null : Number(req.query.duration);
     if (
       !validRecordingId(req.params.id) ||
-      !Number.isInteger(day) ||
-      day < 1 ||
-      day > 10 ||
+      !lesson ||
       (duration !== null &&
         (!Number.isInteger(duration) || duration < 1 || duration > 86400))
     ) {
@@ -470,12 +501,12 @@ app.put(
       return res
         .status(415)
         .json({ error: "Use a WebM, MP4, Ogg audio, or WAV recording." });
-    req.recording = { day, mime, duration };
+    req.recording = { lesson, mime, duration };
     next();
   },
   express.raw({ type: () => true, limit: "50mb" }),
   async (req, res) => {
-    const { day, mime, duration } = req.recording;
+    const { lesson, mime, duration } = req.recording;
     const media = req.body;
     if (!Buffer.isBuffer(media) || !media.length)
       return res.status(400).json({ error: "The recording is empty." });
@@ -504,12 +535,13 @@ app.put(
         });
         await run(
           `INSERT INTO user_recordings
-            (id, user_id, day, mime_type, duration_seconds, size_bytes, checksum, blob_url, blob_pathname)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`,
+            (id, user_id, day, lesson_key, mime_type, duration_seconds, size_bytes, checksum, blob_url, blob_pathname)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`,
           [
             req.params.id,
             req.user.id,
-            day,
+            lesson.legacyDay,
+            lesson.key,
             mime,
             duration,
             media.length,
@@ -520,8 +552,18 @@ app.put(
         );
       } else {
         await run(
-          `INSERT OR IGNORE INTO user_recordings (id, user_id, day, mime_type, duration_seconds, size_bytes, checksum, media) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-          [req.params.id, req.user.id, day, mime, duration, media.length, checksum, media],
+          `INSERT OR IGNORE INTO user_recordings (id, user_id, day, lesson_key, mime_type, duration_seconds, size_bytes, checksum, media) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            req.params.id,
+            req.user.id,
+            lesson.legacyDay,
+            lesson.key,
+            mime,
+            duration,
+            media.length,
+            checksum,
+            media,
+          ],
         );
       }
       const saved = await get(
@@ -531,7 +573,8 @@ app.put(
       if (
         !saved ||
         saved.checksum !== checksum ||
-        saved.day !== day ||
+        saved.lesson_key !== lesson.key ||
+        (saved.day ?? null) !== (lesson.legacyDay ?? null) ||
         saved.mime_type !== mime ||
         saved.duration_seconds !== duration
       ) {
@@ -569,7 +612,7 @@ app.get("/api/recordings/:id/media", async (req, res) => {
     }
     // ponytail: bounded 50 MB blobs suit this personal app; stream files if storage or concurrency grows.
     const row = await get(
-      "SELECT mime_type, media, size_bytes, day FROM user_recordings WHERE id = ? AND user_id = ?",
+      "SELECT mime_type, media, size_bytes, day, lesson_key FROM user_recordings WHERE id = ? AND user_id = ?",
       [req.params.id, req.user.id],
     );
     if (!row) return res.status(404).json({ error: "Recording not found" });
@@ -582,7 +625,7 @@ app.get("/api/recordings/:id/media", async (req, res) => {
     if (req.query.download === "1")
       res.set(
         "Content-Disposition",
-        `attachment; filename="speakwell-day-${row.day}-${req.params.id}.${row.mime_type.split("/")[1]}"`,
+        `attachment; filename="speakwell-${String(row.lesson_key || "lesson").replace(/[^A-Za-z0-9.-]/g, "")}-${req.params.id}.${row.mime_type.split("/")[1]}"`,
       );
     let start = 0,
       end = row.size_bytes - 1;

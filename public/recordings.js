@@ -1,4 +1,4 @@
-// Keep each day's recorder DOM alive across practice-step renders.
+// Keep each lesson's recorder DOM alive across practice-step renders.
 window.recordings = (() => {
   const { escapeHtml } = window.ui;
   const takes = new Map();
@@ -48,21 +48,38 @@ window.recordings = (() => {
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   // Vercel's upload-completed webhook (which inserts the DB row) runs asynchronously
   // after the direct-to-Blob upload resolves, so poll briefly instead of assuming it's done.
-  async function waitForRecording(id, day) {
+  function takeLabel(row) {
+    if (row.lesson_key === "legacy.6" || row.day === 6)
+      return "Integration & Recap (legacy)";
+    if (row.lesson_key) return `Lesson ${row.lesson_key}`;
+    return "Saved recording";
+  }
+  function scopeLabel(lessonKey) {
+    if (!lessonKey) return "Saved recordings";
+    if (lessonKey === "legacy.6")
+      return "Saved recordings for Integration & Recap (legacy)";
+    return `Saved recordings for lesson ${lessonKey}`;
+  }
+  function recordedAt(value) {
+    const text = String(value ?? "");
+    const iso = text.includes("T") ? text : `${text.replace(" ", "T")}Z`;
+    const date = new Date(iso);
+    return Number.isNaN(date.getTime()) ? "" : date.toLocaleString();
+  }
+  async function waitForRecording(id, lessonKey) {
     for (let attempt = 0; attempt < 10; attempt++) {
-      const rows = await request(`/api/recordings${day ? `?day=${day}` : ""}`);
+      const rows = await request(
+        `/api/recordings${lessonKey ? `?lesson=${encodeURIComponent(lessonKey)}` : ""}`,
+      );
       if (rows.some((row) => row.id === id)) return true;
       await wait(500);
     }
     return false;
   }
-  function library(day) {
+  function library(lessonKey) {
     const root = document.createElement("section");
     root.className = "recording-library";
-    root.setAttribute(
-      "aria-label",
-      day ? `Saved recordings for Day ${day}` : "Saved recordings",
-    );
+    root.setAttribute("aria-label", scopeLabel(lessonKey));
     root.innerHTML =
       '<h3>Saved recordings</h3><div class="saved-takes" aria-live="polite">Loading recordings…</div>';
     const list = root.querySelector(".saved-takes");
@@ -71,17 +88,17 @@ window.recordings = (() => {
       const current = ++version;
       try {
         const rows = await request(
-          `/api/recordings${day ? `?day=${day}` : ""}`,
+          `/api/recordings${lessonKey ? `?lesson=${encodeURIComponent(lessonKey)}` : ""}`,
         );
         if (current !== version) return;
         list.innerHTML = rows.length
           ? rows
-              .map(
-                (row) =>
-                  `<article class="saved-take"><div class="recording-meta"><strong>Day ${row.day} · ${row.mime_type.startsWith("video/") ? "Video" : "Audio"}</strong><span>${new Date(row.created_at.replace(" ", "T") + "Z").toLocaleString()}</span></div>${player(row.mime_type, `/api/recordings/${row.id}/media`, `Saved recording for Day ${row.day}`)}<div class="recording-meta"><span>${row.duration_seconds ? time(row.duration_seconds) + " · " : ""}${(row.size_bytes / 1024 / 1024).toFixed(1)} MB</span><a href="/api/recordings/${row.id}/media?download=1" download>Download</a><button class="text-button" data-delete="${row.id}" aria-label="Delete recording from Day ${row.day}">Delete</button></div><p class="form-error" role="alert"></p></article>`,
-              )
+              .map((row) => {
+                const label = takeLabel(row);
+                return `<article class="saved-take"><div class="recording-meta"><strong>${escapeHtml(label)} · ${row.mime_type.startsWith("video/") ? "Video" : "Audio"}</strong><span>${escapeHtml(recordedAt(row.created_at))}</span></div>${player(row.mime_type, `/api/recordings/${row.id}/media`, `Saved recording for ${label}`)}<div class="recording-meta"><span>${row.duration_seconds ? time(row.duration_seconds) + " · " : ""}${(row.size_bytes / 1024 / 1024).toFixed(1)} MB</span><a href="/api/recordings/${row.id}/media?download=1" download>Download</a><button class="text-button" data-delete="${row.id}" aria-label="Delete recording from ${escapeHtml(label)}">Delete</button></div><p class="form-error" role="alert"></p></article>`;
+              })
               .join("")
-          : '<p class="recording-hint">No saved recordings yet. Record or upload a take from a day’s practice screen.</p>';
+          : '<p class="recording-hint">No saved recordings yet. Record or upload a take from a lesson.</p>';
       } catch (error) {
         if (current === version)
           list.innerHTML = `<p class="form-error" role="alert">${escapeHtml(error.message)}</p><button class="button secondary" data-reload>Retry loading recordings</button>`;
@@ -152,7 +169,7 @@ window.recordings = (() => {
     const capturing = state.recorder?.state === "recording";
     const busy = state.pending || state.stopping || state.saving;
     const canStart = supported() && state.allowCapture;
-    panel.innerHTML = `<h3>Record your practice</h3><p class="recording-hint">Capture a take, review it, then save it to this day. Saved recordings stay in this app.</p>${!supported() ? `<p class="recording-hint">${!window.isSecureContext ? "Camera and microphone recording requires HTTPS or localhost." : "Live recording isn’t supported in this browser."} You can upload an existing recording below.</p>` : ""}${capturing ? `<video class="recording-player live-preview" autoplay muted playsinline aria-label="Live recording preview" ${state.mode === "audio" ? "hidden" : ""}></video><p class="recording-live" role="status">● Recording <span data-recording-time>${time(Math.floor((Date.now() - state.started) / 1000))}</span></p><p class="recording-hint">Recording continues independently of the exercise timer. Stop when you’re ready.</p><button class="button record-stop" data-stop>Stop recording</button>` : state.blob ? `<div class="draft-take"><span class="eyebrow">UNSAVED TAKE</span>${player(state.blob.type, state.url, "Recording preview")}<p class="recording-hint">${(state.blob.size / 1024 / 1024).toFixed(1)} MB · Save this take before closing or reloading the app.</p><div class="recording-actions"><button class="button" data-save ${busy ? "disabled" : ""}>${state.saving ? "Saving recording…" : "Save recording"}</button><a class="button secondary" href="${state.url}" download="speakwell-day-${state.day}.${state.blob.type.split("/")[1]}">Download take</a><button class="text-button" data-discard ${busy ? "disabled" : ""}>Discard take</button></div></div>` : `<div class="recording-actions">${state.allowCapture ? `<label class="recording-mode">Recording mode<select data-mode aria-label="Recording mode" ${busy ? "disabled" : ""}><option value="video" ${state.mode === "video" ? "selected" : ""}>Camera + microphone</option><option value="audio" ${state.mode === "audio" ? "selected" : ""}>Audio only</option></select></label><button class="button" data-start ${!canStart || busy ? "disabled" : ""}>${state.pending ? "Waiting for permission…" : state.stopping ? "Preparing preview…" : "Start recording"}</button>` : '<p class="recording-hint">Return to the Practice step to record another take, or upload one below.</p>'}${state.pending ? '<button class="button secondary" data-cancel>Cancel</button>' : ""}<label class="upload-recording">Upload a recording<input data-upload type="file" accept="video/webm,audio/webm,video/mp4,audio/mp4,audio/ogg,audio/wav,.webm,.mp4,.m4a,.ogg,.wav" ${busy ? "disabled" : ""}></label></div><p class="recording-hint">Up to 15 minutes per live take · 50 MB per saved file · WebM, MP4, Ogg audio, or WAV</p>`}<p class="recording-message ${state.error ? "form-error" : ""}" role="status">${escapeHtml(state.error || state.message || "")}</p>`;
+    panel.innerHTML = `<h3>Record your practice</h3><p class="recording-hint">Capture a take, review it, then save it to this lesson. Saved recordings stay in this app.</p>${!supported() ? `<p class="recording-hint">${!window.isSecureContext ? "Camera and microphone recording requires HTTPS or localhost." : "Live recording isn’t supported in this browser."} You can upload an existing recording below.</p>` : ""}${capturing ? `<video class="recording-player live-preview" autoplay muted playsinline aria-label="Live recording preview" ${state.mode === "audio" ? "hidden" : ""}></video><p class="recording-live" role="status">● Recording <span data-recording-time>${time(Math.floor((Date.now() - state.started) / 1000))}</span></p><p class="recording-hint">Recording continues independently of the exercise timer. Stop when you’re ready.</p><button class="button record-stop" data-stop>Stop recording</button>` : state.blob ? `<div class="draft-take"><span class="eyebrow">UNSAVED TAKE</span>${player(state.blob.type, state.url, "Recording preview")}<p class="recording-hint">${(state.blob.size / 1024 / 1024).toFixed(1)} MB · Save this take before closing or reloading the app.</p><div class="recording-actions"><button class="button" data-save ${busy ? "disabled" : ""}>${state.saving ? "Saving recording…" : "Save recording"}</button><a class="button secondary" href="${state.url}" download="speakwell-${state.lessonKey}.${state.blob.type.split("/")[1]}">Download take</a><button class="text-button" data-discard ${busy ? "disabled" : ""}>Discard take</button></div></div>` : `<div class="recording-actions">${state.allowCapture ? `<label class="recording-mode">Recording mode<select data-mode aria-label="Recording mode" ${busy ? "disabled" : ""}><option value="video" ${state.mode === "video" ? "selected" : ""}>Camera + microphone</option><option value="audio" ${state.mode === "audio" ? "selected" : ""}>Audio only</option></select></label><button class="button" data-start ${!canStart || busy ? "disabled" : ""}>${state.pending ? "Waiting for permission…" : state.stopping ? "Preparing preview…" : "Start recording"}</button>` : '<p class="recording-hint">Return to the Practice step to record another take, or upload one below.</p>'}${state.pending ? '<button class="button secondary" data-cancel>Cancel</button>' : ""}<label class="upload-recording">Upload a recording<input data-upload type="file" accept="video/webm,audio/webm,video/mp4,audio/mp4,audio/ogg,audio/wav,.webm,.mp4,.m4a,.ogg,.wav" ${busy ? "disabled" : ""}></label></div><p class="recording-hint">Up to 15 minutes per live take · 50 MB per saved file · WebM, MP4, Ogg audio, or WAV</p>`}<p class="recording-message ${state.error ? "form-error" : ""}" role="status">${escapeHtml(state.error || state.message || "")}</p>`;
     if (capturing) {
       const video = panel.querySelector("video");
       video.srcObject = state.stream;
@@ -301,18 +318,18 @@ window.recordings = (() => {
           multipart: state.blob.size > 4.5 * 1024 * 1024,
           clientPayload: JSON.stringify({
             id: state.id,
-            day: state.day,
+            lessonKey: state.lessonKey,
             duration: state.duration || null,
             mime: state.blob.type,
             checksum: await checksum(state.blob),
           }),
         });
-        persisted = await waitForRecording(state.id, state.day);
+        persisted = await waitForRecording(state.id, state.lessonKey);
       } else if (uploadConfig.recordingUploadError) {
         throw new Error(uploadConfig.recordingUploadError);
       } else {
         await request(
-          `/api/recordings/${state.id}?day=${state.day}${state.duration ? `&duration=${state.duration}` : ""}`,
+          `/api/recordings/${state.id}?lesson=${encodeURIComponent(state.lessonKey)}${state.duration ? `&duration=${state.duration}` : ""}`,
           {
             method: "PUT",
             headers: { "Content-Type": state.blob.type },
@@ -334,17 +351,24 @@ window.recordings = (() => {
       draw(state);
     }
   }
-  function mount(day, allowCapture) {
-    let state = takes.get(day);
+  function mount(lessonKey, allowCapture) {
+    let state = takes.get(lessonKey);
     if (!state) {
       const root = document.createElement("section");
       root.className = "day-recordings";
       const panel = document.createElement("div");
       panel.className = "recorder-panel";
-      const saved = library(day);
+      const saved = library(lessonKey);
       root.append(panel, saved);
-      state = { day, root, panel, library: saved, mode: "video", attempt: 0 };
-      takes.set(day, state);
+      state = {
+        lessonKey,
+        root,
+        panel,
+        library: saved,
+        mode: "video",
+        attempt: 0,
+      };
+      takes.set(lessonKey, state);
       panel.addEventListener("click", (event) => {
         if (event.target.closest("[data-start]")) start(state);
         if (event.target.closest("[data-stop]")) stop(state);

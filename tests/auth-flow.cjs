@@ -87,7 +87,7 @@ const { once } = require("node:events");
     await signupPage
       .getByRole("heading", { name: "Conquering Filler Words" })
       .waitFor();
-    assert.equal(new URL(signupPage.url()).hash, "#day/3");
+    assert.equal(new URL(signupPage.url()).hash, "#lesson/3.2");
     await signupContext.close();
 
     const signinContext = await browser.newContext();
