@@ -2,7 +2,8 @@ const fs = require("node:fs");
 const path = require("node:path");
 const sqlite3 = require("sqlite3").verbose();
 const { Pool } = require("pg");
-const { days } = require("./data/courseSeed");
+const { catalogDays } = require("./data/courseSeed");
+const { applyLessonKeyMigration } = require("./lessonMigration");
 
 const usePostgres = Boolean(process.env.DATABASE_URL);
 let sqlite;
@@ -80,40 +81,31 @@ async function initDb() {
       expires_at TIMESTAMPTZ NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )`);
     await run(`CREATE TABLE IF NOT EXISTS course_days (
-      day INTEGER PRIMARY KEY, title TEXT NOT NULL, focus TEXT NOT NULL,
+      day INTEGER PRIMARY KEY, lesson_key TEXT, title TEXT NOT NULL, focus TEXT NOT NULL,
       presentation TEXT NOT NULL, exercise_duration TEXT NOT NULL,
       exercise_json TEXT NOT NULL, reflection_json TEXT NOT NULL
     )`);
     await run(`CREATE TABLE IF NOT EXISTS user_progress (
-      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, day INTEGER NOT NULL,
-      PRIMARY KEY (user_id, day), status TEXT NOT NULL DEFAULT 'not_started',
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      day INTEGER, lesson_key TEXT NOT NULL,
+      PRIMARY KEY (user_id, lesson_key), status TEXT NOT NULL DEFAULT 'not_started',
       notes TEXT NOT NULL DEFAULT '', self_rating INTEGER, completed_at TIMESTAMPTZ,
-      updated_at TIMESTAMPTZ NOT NULL, FOREIGN KEY(day) REFERENCES course_days(day)
+      updated_at TIMESTAMPTZ NOT NULL
     )`);
     await run(`CREATE TABLE IF NOT EXISTS user_practice_logs (
       id BIGSERIAL PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      day INTEGER NOT NULL, duration_minutes INTEGER NOT NULL,
+      day INTEGER, lesson_key TEXT NOT NULL, duration_minutes INTEGER NOT NULL,
       energy_level INTEGER, confidence_level INTEGER, notes TEXT NOT NULL DEFAULT '',
-      created_at TIMESTAMPTZ NOT NULL, FOREIGN KEY(day) REFERENCES course_days(day)
+      created_at TIMESTAMPTZ NOT NULL
     )`);
     await run(`CREATE TABLE IF NOT EXISTS user_recordings (
       id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      day INTEGER NOT NULL, mime_type TEXT NOT NULL,
+      day INTEGER, lesson_key TEXT NOT NULL, mime_type TEXT NOT NULL,
       duration_seconds INTEGER, size_bytes INTEGER NOT NULL, checksum TEXT NOT NULL,
-      blob_url TEXT NOT NULL, blob_pathname TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-      FOREIGN KEY(day) REFERENCES course_days(day)
+      blob_url TEXT NOT NULL, blob_pathname TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )`);
-    for (const day of days) {
-      await run(`INSERT INTO course_days
-        (day, title, focus, presentation, exercise_duration, exercise_json, reflection_json)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT (day) DO UPDATE SET title = EXCLUDED.title, focus = EXCLUDED.focus,
-        presentation = EXCLUDED.presentation, exercise_duration = EXCLUDED.exercise_duration,
-        exercise_json = EXCLUDED.exercise_json, reflection_json = EXCLUDED.reflection_json`, [
-        day.day, day.title, day.focus, day.presentation, day.exerciseDuration,
-        JSON.stringify(day.exercise), JSON.stringify(day.reflection),
-      ]);
-    }
+    await applyLessonKeyMigration({ run, get, all, isPostgres: true });
+    await seedCourseDays();
     return;
   }
 
@@ -127,7 +119,7 @@ async function initDb() {
   )`);
 
   await run(`CREATE TABLE IF NOT EXISTS course_days (
-    day INTEGER PRIMARY KEY, title TEXT NOT NULL, focus TEXT NOT NULL,
+    day INTEGER PRIMARY KEY, lesson_key TEXT, title TEXT NOT NULL, focus TEXT NOT NULL,
     presentation TEXT NOT NULL, exercise_duration TEXT NOT NULL,
     exercise_json TEXT NOT NULL, reflection_json TEXT NOT NULL
   )`);
@@ -148,27 +140,52 @@ async function initDb() {
     FOREIGN KEY(day) REFERENCES course_days(day)
   )`);
   await run(`CREATE TABLE IF NOT EXISTS user_progress (
-    user_id TEXT NOT NULL, day INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'not_started',
-    notes TEXT NOT NULL DEFAULT '', self_rating INTEGER, completed_at TEXT,
-    updated_at TEXT NOT NULL, PRIMARY KEY(user_id, day), FOREIGN KEY(user_id) REFERENCES users(id)
+    user_id TEXT NOT NULL, day INTEGER, lesson_key TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'not_started', notes TEXT NOT NULL DEFAULT '',
+    self_rating INTEGER, completed_at TEXT, updated_at TEXT NOT NULL,
+    PRIMARY KEY(user_id, lesson_key), FOREIGN KEY(user_id) REFERENCES users(id)
   )`);
   await run(`CREATE TABLE IF NOT EXISTS user_practice_logs (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, day INTEGER NOT NULL,
-    duration_minutes INTEGER NOT NULL, energy_level INTEGER, confidence_level INTEGER,
-    notes TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, FOREIGN KEY(user_id) REFERENCES users(id)
+    id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, day INTEGER,
+    lesson_key TEXT NOT NULL, duration_minutes INTEGER NOT NULL, energy_level INTEGER,
+    confidence_level INTEGER, notes TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL,
+    FOREIGN KEY(user_id) REFERENCES users(id)
   )`);
   await run(`CREATE TABLE IF NOT EXISTS user_recordings (
-    id TEXT PRIMARY KEY, user_id TEXT NOT NULL, day INTEGER NOT NULL, mime_type TEXT NOT NULL,
-    duration_seconds INTEGER, size_bytes INTEGER NOT NULL, checksum TEXT NOT NULL,
-    media BLOB NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY(user_id) REFERENCES users(id)
+    id TEXT PRIMARY KEY, user_id TEXT NOT NULL, day INTEGER, lesson_key TEXT NOT NULL,
+    mime_type TEXT NOT NULL, duration_seconds INTEGER, size_bytes INTEGER NOT NULL,
+    checksum TEXT NOT NULL, media BLOB NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY(user_id) REFERENCES users(id)
   )`);
-  for (const day of days) {
-    await run(`INSERT OR REPLACE INTO course_days
-      (day, title, focus, presentation, exercise_duration, exercise_json, reflection_json)
-      VALUES (?, ?, ?, ?, ?, ?, ?)`, [
-      day.day, day.title, day.focus, day.presentation, day.exerciseDuration,
-      JSON.stringify(day.exercise), JSON.stringify(day.reflection),
-    ]);
+  await applyLessonKeyMigration({ run, get, all, isPostgres: false });
+  await seedCourseDays();
+}
+
+async function seedCourseDays() {
+  for (const day of catalogDays()) {
+    await run(
+      `INSERT INTO course_days
+        (day, lesson_key, title, focus, presentation, exercise_duration, exercise_json, reflection_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (day) DO UPDATE SET
+         lesson_key = excluded.lesson_key,
+         title = excluded.title,
+         focus = excluded.focus,
+         presentation = excluded.presentation,
+         exercise_duration = excluded.exercise_duration,
+         exercise_json = excluded.exercise_json,
+         reflection_json = excluded.reflection_json`,
+      [
+        day.day,
+        day.lessonKey,
+        day.title,
+        day.focus,
+        day.presentation,
+        day.exerciseDuration,
+        JSON.stringify(day.exercise),
+        JSON.stringify(day.reflection),
+      ],
+    );
   }
 }
 

@@ -15,7 +15,7 @@ Add these production environment variables in the Vercel project settings:
 | `DATABASE_URL` | Neon pooled connection string |
 | `BLOB_READ_WRITE_TOKEN` | Vercel Blob read/write token |
 
-The application creates its tables and seeds the ten course days on first startup. Existing SQLite data is not automatically migrated; export or migrate it before switching production traffic.
+The application creates its tables on first startup and applies the lesson-key migration before it serves traffic. Existing progress, practice logs, and recordings are kept. The `day` column stays as a legacy key, and each row gains a `lesson_key`. The migration is safe to run twice: a later boot does not rewrite rows that already have a lesson key. It runs for both SQLite and Postgres. Day 6 remains available as Integration & Recap (legacy). Export a backup before you deploy if you want a copy from before the migration.
 
 ## Deploy from GitHub Actions
 

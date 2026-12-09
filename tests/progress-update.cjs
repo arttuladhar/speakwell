@@ -66,9 +66,16 @@ const { once } = require("node:events");
 
     const course = await fetch(`${base}/api/course`, { headers: { Cookie: cookie } });
     assert.equal(course.status, 200);
-    assert.equal((await course.json()).days.length, 10);
+    const courseBody = await course.json();
+    assert.equal(courseBody.modules.length, 6);
+    assert.equal(
+      courseBody.modules.reduce((total, module) => total + module.lessons.length, 0),
+      32,
+    );
+    assert.equal(courseBody.legacyLesson.key, "legacy.6");
+    assert.equal(courseBody.legacyLesson.displayTitle, "Integration & Recap (legacy)");
 
-    const update = await fetch(`${base}/api/progress/1`, {
+    const update = await fetch(`${base}/api/progress/6.1`, {
       method: "PUT",
       headers: { "Content-Type": "application/json", Cookie: cookie },
       body: JSON.stringify({
@@ -80,6 +87,7 @@ const { once } = require("node:events");
     assert.equal(update.status, 200);
     const progress = await update.json();
     assert.equal(progress.user_id, user.id);
+    assert.equal(progress.lesson_key, "6.1");
     assert.equal(progress.day, 1);
     assert.equal(progress.status, "in_progress");
     assert.equal(progress.notes, "Practiced opening.");
@@ -91,7 +99,7 @@ const { once } = require("node:events");
       method: "POST",
       headers: { "Content-Type": "application/json", Cookie: cookie },
       body: JSON.stringify({
-        day: 1,
+        lessonKey: "6.1",
         durationMinutes: 12,
         energyLevel: 7,
         confidenceLevel: 6,
@@ -100,7 +108,7 @@ const { once } = require("node:events");
     });
     assert.equal(log.status, 201);
     assert.equal((await log.json()).notes, "Kept a steady pace.");
-    const logs = await fetch(`${base}/api/logs?day=1`, {
+    const logs = await fetch(`${base}/api/logs?lesson=6.1`, {
       headers: { Cookie: cookie },
     });
     assert.equal(logs.status, 200);
@@ -109,7 +117,7 @@ const { once } = require("node:events");
     const recordingId = "a".repeat(32);
     const media = Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x00]);
     const recording = await fetch(
-      `${base}/api/recordings/${recordingId}?day=1&duration=5`,
+      `${base}/api/recordings/${recordingId}?lesson=6.1&duration=5`,
       {
         method: "PUT",
         headers: { "Content-Type": "video/webm", Cookie: cookie },
@@ -118,7 +126,7 @@ const { once } = require("node:events");
     );
     assert.equal(recording.status, 201);
     assert.equal((await recording.json()).id, recordingId);
-    const recordings = await fetch(`${base}/api/recordings?day=1`, {
+    const recordings = await fetch(`${base}/api/recordings?lesson=6.1`, {
       headers: { Cookie: cookie },
     });
     assert.equal(recordings.status, 200);
