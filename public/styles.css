@@ -466,16 +466,22 @@ h1 {
   background: #498263;
   border-radius: 20px;
 }
-.course-grid {
+.course-grid,
+.module-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 15px;
 }
-.day-card {
+.module-grid {
+  margin: 8px 0 36px;
+}
+.day-card,
+.module-card {
   display: flex;
   flex-direction: column;
   align-items: stretch;
   text-align: left;
+  text-decoration: none;
   border: 1px solid var(--line);
   border-radius: 12px;
   background: #fff;
@@ -487,12 +493,14 @@ h1 {
     border-color 0.16s,
     box-shadow 0.16s;
 }
-.day-card:hover {
+.day-card:hover,
+.module-card:hover {
   transform: translateY(-3px);
   border-color: #9bb49a;
   box-shadow: 0 7px 20px #243a3208;
 }
-.day-card.current {
+.day-card.current,
+.module-card.current {
   border-color: #82a287;
   background: #fcfdf9;
 }
@@ -524,14 +532,16 @@ h1 {
   background: #e6f3ec;
   color: var(--green);
 }
-.day-card h3 {
+.day-card h3,
+.module-card h3 {
   font-size: 14px;
   font-weight: 600;
   line-height: 1.4;
   margin: 0 0 8px;
   letter-spacing: -0.15px;
 }
-.day-card p {
+.day-card p,
+.module-card p {
   font-size: 11px;
   line-height: 1.7;
   color: var(--muted);
@@ -996,7 +1006,8 @@ details ul {
   .hero {
     min-height: 290px;
   }
-  .day-card {
+  .day-card,
+  .module-card {
     min-height: 200px;
   }
 }
@@ -1034,9 +1045,8 @@ details ul {
   .tip blockquote {
     font-size: 20px;
   }
-  .course-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
+  .course-grid,
+  .module-grid,
   .highlight-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -1172,21 +1182,26 @@ details ul {
   .tip {
     display: none;
   }
-  .course-grid {
+  .course-grid,
+  .module-grid {
     gap: 11px;
   }
+  .module-grid,
   .highlight-grid {
     grid-template-columns: 1fr;
     gap: 11px;
   }
-  .day-card {
+  .day-card,
+  .module-card {
     padding: 15px;
     min-height: 190px;
   }
-  .day-card h3 {
+  .day-card h3,
+  .module-card h3 {
     font-size: 13px;
   }
-  .day-card p {
+  .day-card p,
+  .module-card p {
     font-size: 10px;
   }
   .status {

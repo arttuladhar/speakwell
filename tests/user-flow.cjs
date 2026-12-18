@@ -2,7 +2,7 @@
 // Uses isolated API fixtures so checking the flow never changes personal progress.
 const { chromium } = require("playwright");
 const assert = require("node:assert/strict");
-const { days, corePracticeLoop } = require("../data/courseSeed");
+const { modules, legacyLesson, corePracticeLoop, legacyDayToLessonKey } = require("../data/courseSeed");
 (async () => {
   const browser = await chromium.launch({ channel: "chrome", headless: true });
   try {
@@ -11,13 +11,19 @@ const { days, corePracticeLoop } = require("../data/courseSeed");
     });
     const errors = [];
     page.on("pageerror", (error) => errors.push(error.message));
+    const withProgress = (lesson) => ({
+      ...lesson,
+      progress: { status: "not_started", notes: "", selfRating: null },
+    });
     const course = {
       corePracticeLoop,
-      days: days.map((day) => ({
-        ...day,
-        progress: { status: "not_started", notes: "", selfRating: null },
+      modules: modules.map((module) => ({
+        ...module,
+        lessons: module.lessons.map(withProgress),
       })),
+      legacyLesson: withProgress(legacyLesson),
     };
+    const lessons = () => course.modules.flatMap((module) => module.lessons);
     const logs = [];
     let failCompletion = true;
     await page.route("**/api/**", async (route) => {
@@ -31,6 +37,8 @@ const { days, corePracticeLoop } = require("../data/courseSeed");
           name: "Fixture Speaker",
         };
       else if (url.pathname === "/api/recordings") result = [];
+      else if (url.pathname === "/api/config")
+        result = { directRecordingUpload: false, recordingUploadError: null };
       else if (url.pathname === "/api/course") result = course;
       else if (url.pathname === "/api/logs" && request.method() === "GET")
         result = logs;
@@ -39,7 +47,8 @@ const { days, corePracticeLoop } = require("../data/courseSeed");
         assert.equal(data.notes, "<script>unsafe</script> I kept going.");
         result = {
           id: 1,
-          day: data.day,
+          lesson_key: data.lessonKey,
+          day: lessons().find((lesson) => lesson.key === data.lessonKey)?.legacyDay ?? null,
           duration_minutes: data.durationMinutes,
           energy_level: data.energyLevel,
           confidence_level: data.confidenceLevel,
@@ -56,7 +65,11 @@ const { days, corePracticeLoop } = require("../data/courseSeed");
             json: { error: "Temporary save failure" },
           });
         }
-        course.days[Number(url.pathname.split("/").pop()) - 1].progress = data;
+        const key = decodeURIComponent(url.pathname.split("/").pop());
+        const lesson =
+          lessons().find((item) => item.key === key) ||
+          (course.legacyLesson.key === key ? course.legacyLesson : null);
+        lesson.progress = { ...lesson.progress, ...data };
         result = data;
       }
       await route.fulfill({ json: result });
@@ -66,32 +79,59 @@ const { days, corePracticeLoop } = require("../data/courseSeed");
       .getByRole("heading", { name: "Your voice. A little stronger." })
       .waitFor();
     assert.equal(await page.locator(".highlight-card").count(), 5);
+    assert.equal(await page.locator(".module-card").count(), 6);
+    await page.locator("a.module-card", { hasText: "Organization" }).click();
+    await page.waitForURL(/#module\/organization/);
+    await page.locator(".progress-row").first().waitFor();
+    assert.equal(await page.locator(".progress-row").count(), 6);
+    assert.equal(new URL(page.url()).hash, "#module/organization");
     await page.screenshot({
       path: "/tmp/speakwell-desktop.png",
       fullPage: true,
     });
     await page.getByRole("link", { name: "My progress", exact: true }).click();
-    await page.locator(".progress-row").first().waitFor();
-    assert.equal(await page.locator(".progress-row").count(), 10);
-    for (const day of course.days) {
-      assert.equal(day.resources.length, 2);
-      await page
-        .locator(`.progress-row button[data-day="${day.day}"]`)
-        .click();
+    await page.getByRole("heading", { name: "Look how far you’re going." }).waitFor();
+    assert.equal(await page.locator(".progress-row").count(), lessons().length);
+    for (const lesson of lessons()) {
+      assert.equal(lesson.resources.length, 2);
+      await page.locator(`.progress-row button[data-lesson="${lesson.key}"]`).click();
       await page.locator("#practice-title").waitFor();
-      assert.equal(new URL(page.url()).hash, `#day/${day.day}`);
+      assert.equal(new URL(page.url()).hash, `#lesson/${lesson.key}`);
       assert.equal(await page.locator("dialog").count(), 0);
       const link = page.locator(".resource-card a");
-      assert.equal(await link.getAttribute("href"), day.resources[0].url);
+      assert.equal(await link.getAttribute("href"), lesson.resources[0].url);
       assert.equal(await link.getAttribute("target"), "_blank");
       assert.equal(await page.locator(".resource-card li").count(), 3);
       await page
         .getByRole("link", { name: "Back to workshop", exact: true })
         .click();
+      await page.getByRole("heading", { name: "Your voice. A little stronger." }).waitFor();
       await page.getByRole("link", { name: "My progress", exact: true }).click();
-      await page.locator(".progress-row").first().waitFor();
+      await page.getByRole("heading", { name: "Look how far you’re going." }).waitFor();
     }
-    await page.goto(`${process.env.APP_URL || "http://localhost:3000"}/#day/5`);
+    const base = process.env.APP_URL || "http://localhost:3000";
+    const titles = {
+      "6.1": "Removing the Filter",
+      "4.1": "The Volume Dial",
+      "3.2": "Conquering Filler Words",
+      "6.2": "Speak with a Smile",
+      "1.1": "Past, Present, Future",
+      "legacy.6": "Integration & Recap (legacy)",
+      "3.1": "BLUF",
+      "5.1": "Word Association Lightning",
+      "1.2": "What? So What? Now What?",
+      "1.3": "PREP",
+    };
+    for (let day = 1; day <= 10; day += 1) {
+      await page.goto(`${base}/#day/${day}`);
+      const key = legacyDayToLessonKey[day];
+      await page.getByRole("heading", { name: titles[key], exact: true }).waitFor();
+      assert.equal(
+        new URL(page.url()).hash,
+        day === 6 ? "#day/6" : `#lesson/${key}`,
+      );
+    }
+    await page.goto(`${base}/#day/5`);
     await page
       .getByRole("heading", { name: "Past, Present, Future", exact: true })
       .waitFor();
@@ -99,9 +139,10 @@ const { days, corePracticeLoop } = require("../data/courseSeed");
     await page
       .getByRole("heading", { name: "Past, Present, Future", exact: true })
       .waitFor();
-    await page.getByRole("link", { name: "Next day", exact: true }).click();
+    assert.equal(new URL(page.url()).hash, "#lesson/1.1");
+    await page.getByRole("link", { name: "Next lesson", exact: true }).click();
     await page
-      .getByRole("heading", { name: "Integration & Recap", exact: true })
+      .getByRole("heading", { name: "What? So What? Now What?", exact: true })
       .waitFor();
     await page.goBack();
     await page
@@ -109,7 +150,7 @@ const { days, corePracticeLoop } = require("../data/courseSeed");
       .waitFor();
     await page.goForward();
     await page
-      .getByRole("heading", { name: "Integration & Recap", exact: true })
+      .getByRole("heading", { name: "What? So What? Now What?", exact: true })
       .waitFor();
     await page.screenshot({
       path: "/tmp/speakwell-day-desktop.png",
@@ -118,7 +159,7 @@ const { days, corePracticeLoop } = require("../data/courseSeed");
     await page
       .getByRole("link", { name: "Back to workshop", exact: true })
       .click();
-    await page.getByRole("button", { name: "Start today’s practice" }).click();
+    await page.getByRole("button", { name: "Start practice" }).click();
     await page.getByRole("button", { name: "Let’s practice" }).click();
     await page
       .getByRole("button", { name: "Start timer", exact: true })
@@ -139,7 +180,7 @@ const { days, corePracticeLoop } = require("../data/courseSeed");
     assert.equal(
       await page.locator("#timer-time").textContent(),
       returnedTime,
-      "Timer pauses when leaving the day",
+      "Timer pauses when leaving the lesson",
     );
     await page.getByRole("button", { name: "Finish & reflect" }).click();
     await page
@@ -155,7 +196,7 @@ const { days, corePracticeLoop } = require("../data/courseSeed");
       await page.getByLabel("Your reflection").inputValue(),
       "<script>unsafe</script> I kept going.",
     );
-    await page.getByRole("button", { name: "Save & complete day" }).click();
+    await page.getByRole("button", { name: "Save & complete lesson" }).click();
     await page.getByRole("button", { name: "Retry save" }).waitFor();
     assert.equal(logs.length, 1);
     await page.getByRole("button", { name: "Retry save" }).click();
@@ -170,7 +211,7 @@ const { days, corePracticeLoop } = require("../data/courseSeed");
     await page.getByText("<script>unsafe</script> I kept going.").waitFor();
     await page.getByRole("link", { name: "My workshop", exact: true }).click();
     await page
-      .getByRole("heading", { name: "The Volume Dial", exact: true })
+      .getByRole("heading", { name: "What? So What? Now What?", exact: true })
       .first()
       .waitFor();
     for (const width of [390, 760]) {
@@ -187,21 +228,21 @@ const { days, corePracticeLoop } = require("../data/courseSeed");
       path: "/tmp/speakwell-mobile.png",
       fullPage: true,
     });
-    await page.getByRole("button", { name: "Start today’s practice" }).click();
+    await page.getByRole("button", { name: "Start practice" }).click();
     await page.getByRole("button", { name: "Let’s practice" }).click();
     await page.getByRole("button", { name: "Finish & reflect" }).click();
     assert(
       await page.evaluate(
         () => document.documentElement.scrollWidth <= innerWidth,
       ),
-      "Day page fits mobile viewport",
+      "Lesson page fits mobile viewport",
     );
     await page.screenshot({
       path: "/tmp/speakwell-day-mobile.png",
       fullPage: true,
     });
     await page.getByLabel("Minutes practiced").fill("0");
-    await page.getByRole("button", { name: "Save & complete day" }).click();
+    await page.getByRole("button", { name: "Save & complete lesson" }).click();
     assert.equal(
       await page.locator("#minutes").evaluate((el) => el.validity.valid),
       false,
@@ -209,7 +250,7 @@ const { days, corePracticeLoop } = require("../data/courseSeed");
     assert.equal(logs.length, 1);
     assert.deepEqual(errors, []);
     console.log(
-      "PASS: 10 day screens, direct URLs, Back/Forward, retained drafts, auto-paused timers, resources, completion retries, journal, validation, and mobile layouts.",
+      "PASS: module and lesson screens, legacy day links, Back/Forward, retained drafts, auto-paused timers, resources, completion retries, journal, validation, and mobile layouts.",
     );
   } finally {
     await browser.close();

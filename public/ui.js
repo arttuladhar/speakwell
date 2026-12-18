@@ -16,41 +16,13 @@ window.ui = (() => {
   const icon = (name) =>
     `<svg viewBox="0 0 24 24" aria-hidden="true">${paths[name] || paths.spark}</svg>`;
   const escapeHtml = (value) =>
-    String(value ?? '').replace(
+    String(value ?? "").replace(
       /[&<>"']/g,
       (character) =>
-        ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[
+        ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[
           character
         ],
     );
 
-  return {
-    categories: [
-      'Fluency & confidence',
-      'Vocal variety',
-      'Pace & clarity',
-      'Presence & expression',
-      'Storytelling',
-      'Bring it all together',
-      'Clear communication',
-      'Thinking on your feet',
-      'Meaningful updates',
-      'Persuasive speaking',
-    ],
-    durations: [120, 180, 180, 120, 90, 720, 180, 300, 300, 420],
-    escapeHtml,
-    icon,
-    titles: [
-      'Removing the Filter',
-      'The Volume Dial',
-      'Conquering Filler Words',
-      'Speak with a Smile',
-      'Past, Present, Future',
-      'Integration & Recap',
-      'Get to the Point',
-      'Word Association Lightning',
-      'What? So What? Now What?',
-      'The PREP Framework',
-    ],
-  };
+  return { escapeHtml, icon };
 })();

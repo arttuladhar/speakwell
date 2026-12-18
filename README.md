@@ -1,6 +1,6 @@
 # Speakwell — Public Speaking Workshop
 
-Interactive local web app generated from your Joplin **"10 Day Public Speaking Mastery Course"** note.
+Interactive local web app for guided speaking practice, organized as six pillar modules. The exercises began as a Joplin "10 Day Public Speaking Mastery Course" note and now live inside those modules.
 
 Speakwell is designed for local or trusted-network use. It provides local user accounts and session-based authentication, but not automated speaking feedback.
 
@@ -13,13 +13,14 @@ Speakwell is designed for local or trusted-network use. It provides local user a
 
 ## Features
 
-- Responsive workshop dashboard with a recommended next exercise
-- Dedicated day screens with direct links (`/#day/1` through `/#day/10`), previous/next navigation, and browser Back/Forward support
-- Guided prepare → practice → reflect flow for all 10 days
+- Responsive workshop home with six module cards and a recommended next lesson
+- Module pages (`/#module/organization` and the other pillar slugs) and lesson pages (`/#lesson/1.1`)
+- Old links `/#day/1` through `/#day/5` and `/#day/7` through `/#day/10` open the lesson that replaced that day; `/#day/6` keeps the earlier Integration & Recap practice
+- Guided prepare → practice → reflect flow for every lesson
 - Timers pause and reflection drafts stay available when navigating within the app (until reload)
-- Day-specific supporting articles and in-app practice cards in preparation and reflection
+- Lesson-specific supporting articles and in-app practice cards in preparation and reflection
 - In-app camera + microphone or audio-only recording, previews, uploads, and saved playback
-- Recording downloads and deletion from each day and the practice journal
+- Recording downloads and deletion from each lesson and the practice journal
 - Pauseable practice timer and exercise reminders
 - Session reflections, confidence, energy, and overall self-ratings
 - Progress milestones and a chronological practice journal
@@ -27,12 +28,12 @@ Speakwell is designed for local or trusted-network use. It provides local user a
 
 ## Record your practice
 
-Open any day and use **Record your practice** below the exercise. Choose camera + microphone or audio only, start recording, then stop to preview. Click **Save recording** to keep the take in the app. Saved takes appear on that day and in the practice journal, with playback, download, and delete controls.
+Open any lesson and use **Record your practice** below the exercise. Choose camera + microphone or audio only, start recording, then stop to preview. Click **Save recording** to keep the take in the app. Saved takes appear on that lesson and in the practice journal, with playback, download, and delete controls.
 
 - Camera and microphone access require browser permission and **localhost or HTTPS**. An HTTP address on your local network cannot capture directly; use HTTPS or upload a recording instead.
 - Uploads support WebM, MP4/M4A, Ogg audio, and WAV. Playback depends on your browser’s codec support; download is always available.
 - Live takes stop after 15 minutes or near the 50 MB file limit. The exercise timer and recording controls operate independently.
-- Leaving the day stops capture and keeps the unsaved preview until you reload or close the tab. Save or download before leaving the app. Failed saves retain your take for retry.
+- Leaving the lesson stops capture and keeps the unsaved preview until you reload or close the tab. Save or download before leaving the app. Failed saves retain your take for retry.
 - Saved recordings are stored with progress in `data/workshop.db`, including in the existing Docker data volume. Back up that database to preserve recordings. The app isolates recordings by account, but anyone with database or backup access can read them.
 
 Use the guided prompts for self-review; the app does not generate automated speaking feedback.
@@ -51,7 +52,8 @@ npm run test:all           # runs every tier after the app is started
 
 ### E2E scenarios
 
-- `tests/user-flow.cjs` — Uses isolated API fixtures to visit all 10 day screens, verify direct URLs and browser Back/Forward navigation, retain in-progress drafts and timers, open resources, retry a failed completion, render the journal safely, validate form input, and check desktop/mobile layouts.
+- `tests/user-flow.cjs` — Uses isolated API fixtures to visit module and lesson screens, check old `/#day/N` links, verify direct URLs and browser Back/Forward navigation, retain in-progress drafts and timers, open resources, retry a failed completion, render the journal safely, validate form input, and check desktop/mobile layouts.
+- `tests/unit/lesson-migration.test.cjs` — Checks that existing progress, logs, and recordings gain a lesson key without being dropped, on SQLite and on Postgres when a local server is available. A second run leaves the rows unchanged, and reversing the migration keeps the original day-keyed rows.
 - `tests/auth-flow.cjs` — Starts a temporary server and database, opens a protected deep link while signed out, switches between sign-in and signup, creates an account, verifies the deep link is restored, signs in from a fresh browser context, and confirms invalid credentials show an error without entering the workshop.
 - `tests/progress-update.cjs` — Starts a temporary server and database to verify authenticated course, progress, log, and recording APIs use user-scoped data.
 - `tests/unit/course-seed.test.cjs` — Fast unit coverage for the canonical course definition.
