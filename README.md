@@ -69,12 +69,22 @@ The server reads these optional environment variables:
 | `PORT` | `3000` | HTTP port used by the server |
 | `DATA_DIR` | `./data` | Directory containing the SQLite database |
 | `DISABLE_MOCK_USER` | unset | Set to `true` to skip seeding the local mock user outside production |
+| `WHISPER_MODEL` | unset | Path to a local whisper.cpp GGML `.bin` model |
+| `WHISPER_BIN` | auto-resolved | Optional `whisper-cli` or `whisper-cpp` executable path |
+| `FFMPEG_BIN` | auto-resolved | Optional `ffmpeg` executable path |
+| `WHISPER_TIMEOUT_MS` | `300000` | Timeout in milliseconds for each local transcription command |
 
 Example:
 
 ```bash
 PORT=4000 DATA_DIR=/tmp/speakwell-data npm start
 ```
+
+The Stage 1 feedback foundation includes a local whisper.cpp runner and
+deterministic delivery metrics, but is not yet exposed through the app UI or API.
+Transcription requires ffmpeg, whisper.cpp, and a local GGML model file. The
+metrics configuration helpers accept a comma-separated filler-word value and a
+positive pause-threshold value; both have built-in defaults.
 
 The database contains workshop progress, practice logs, and saved recordings. Back it up before moving or resetting an installation.
 
