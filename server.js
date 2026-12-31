@@ -11,6 +11,9 @@ const {
   modules,
 } = require("./data/courseSeed");
 const { all, get, initDb, isPostgres, run } = require("./db");
+const whisper = require("./lib/whisper");
+const judge = require("./lib/judge");
+const { createFeedbackService } = require("./lib/feedbackService");
 const {
   createSession,
   currentUser,
@@ -23,6 +26,46 @@ const {
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+const defaultFeedbackDependencies = {
+  db: { all, get, run },
+  whisper,
+  judge,
+  env: process.env,
+};
+let feedbackService = createFeedbackService(defaultFeedbackDependencies);
+let feedbackJudge = judge;
+
+function setFeedbackDeps(dependencies = {}) {
+  feedbackService = createFeedbackService({
+    ...defaultFeedbackDependencies,
+    ...dependencies,
+    env: dependencies.env || process.env,
+  });
+  feedbackJudge = dependencies.judge || judge;
+  return feedbackService;
+}
+
+function scheduleAutomaticFeedback(recordingId, userId) {
+  if (
+    !feedbackService.capabilities().transcriptionAvailable ||
+    process.env.AUTO_FEEDBACK === "false"
+  ) {
+    return;
+  }
+  setImmediate(() => {
+    void get(
+      "SELECT * FROM user_recordings WHERE id = ? AND user_id = ?",
+      [recordingId, userId],
+    )
+      .then((recording) => {
+        if (recording) return feedbackService.startFeedback({ recording, userId });
+        return null;
+      })
+      .catch(() => {
+        console.error("Could not start automatic recording feedback.");
+      });
+  });
+}
 
 function progressFields(row) {
   return {
@@ -238,6 +281,7 @@ app.post("/api/recordings/client-upload", async (req, res) => {
             blob.pathname,
           ],
         );
+        scheduleAutomaticFeedback(recording.id, recording.userId);
       },
     });
     res.status(200).json(result);
@@ -459,7 +503,7 @@ app.get("/api/logs", async (req, res) => {
 });
 
 const recordingFields =
-  "id, day, lesson_key, mime_type, duration_seconds, size_bytes, created_at";
+  "ur.id, ur.day, ur.lesson_key, ur.mime_type, ur.duration_seconds, ur.size_bytes, ur.created_at";
 
 app.get("/api/recordings", async (req, res) => {
   const lesson =
@@ -470,7 +514,12 @@ app.get("/api/recordings", async (req, res) => {
   try {
     res.json(
       await all(
-        `SELECT ${recordingFields} FROM user_recordings WHERE user_id = ?${lesson ? " AND lesson_key = ?" : ""} ORDER BY created_at DESC, id DESC`,
+        `SELECT ${recordingFields}, rf.status AS "feedbackStatus"
+         FROM user_recordings ur
+         LEFT JOIN recording_feedback rf
+           ON rf.recording_id = ur.id AND rf.user_id = ur.user_id
+         WHERE ur.user_id = ?${lesson ? " AND ur.lesson_key = ?" : ""}
+         ORDER BY ur.created_at DESC, ur.id DESC`,
         lesson ? [req.user.id, lesson.key] : [req.user.id],
       ),
     );
@@ -567,7 +616,8 @@ app.put(
         );
       }
       const saved = await get(
-        `SELECT ${recordingFields}, checksum FROM user_recordings WHERE id = ? AND user_id = ?`,
+        `SELECT ${recordingFields}, ur.checksum
+         FROM user_recordings ur WHERE ur.id = ? AND ur.user_id = ?`,
         [req.params.id, req.user.id],
       );
       if (
@@ -586,6 +636,7 @@ app.put(
       }
       delete saved.checksum;
       res.status(201).json(saved);
+      scheduleAutomaticFeedback(req.params.id, req.user.id);
     } catch (error) {
       console.error("Could not save recording:", error);
       res
@@ -597,6 +648,131 @@ app.put(
     }
   },
 );
+
+app.get("/api/feedback/capabilities", (req, res) => {
+  res.json(feedbackService.capabilities());
+});
+
+app.get("/api/recordings/:id/feedback", async (req, res) => {
+  if (!validRecordingId(req.params.id)) {
+    return res.status(404).json({ error: "Recording not found." });
+  }
+  try {
+    const recording = await get(
+      "SELECT id FROM user_recordings WHERE id = ? AND user_id = ?",
+      [req.params.id, req.user.id],
+    );
+    if (!recording) return res.status(404).json({ error: "Recording not found." });
+    const [row, messages] = await Promise.all([
+      feedbackService.getFeedback(req.params.id, req.user.id),
+      feedbackService.getMessages(req.params.id, req.user.id),
+    ]);
+    return res.json({
+      capabilities: feedbackService.capabilities(),
+      feedback: feedbackService.feedbackPayload(row),
+      messages,
+    });
+  } catch {
+    return res.status(500).json({ error: "Could not load recording feedback." });
+  }
+});
+
+app.post("/api/recordings/:id/feedback", async (req, res) => {
+  if (!validRecordingId(req.params.id)) {
+    return res.status(404).json({ error: "Recording not found." });
+  }
+  try {
+    const recording = await get(
+      "SELECT * FROM user_recordings WHERE id = ? AND user_id = ?",
+      [req.params.id, req.user.id],
+    );
+    if (!recording) return res.status(404).json({ error: "Recording not found." });
+
+    const existing = await feedbackService.getFeedback(req.params.id, req.user.id);
+    const capabilities = feedbackService.capabilities();
+    const judgeOnly = Boolean(existing?.transcript_text && capabilities.judgeAvailable);
+    if (!capabilities.transcriptionAvailable && !judgeOnly) {
+      return res.status(503).json({
+        error: "Transcription is not configured. Configure whisper.cpp and ffmpeg to process recordings.",
+      });
+    }
+    const feedback = await feedbackService.startFeedback({
+      recording,
+      userId: req.user.id,
+      judgeOnly,
+    });
+    return res.status(202).json(feedback);
+  } catch {
+    return res.status(500).json({ error: "Could not start recording feedback." });
+  }
+});
+
+app.post("/api/recordings/:id/feedback/messages", async (req, res) => {
+  if (!validRecordingId(req.params.id)) {
+    return res.status(404).json({ error: "Recording not found." });
+  }
+  const content = req.body?.content;
+  if (typeof content !== "string" || !content.trim() || content.length > 2000) {
+    return res.status(400).json({
+      error: "content must be a non-empty string of at most 2000 characters.",
+    });
+  }
+  try {
+    const recording = await get(
+      `SELECT r.id, r.user_id, r.lesson_key, r.mime_type, r.duration_seconds, r.created_at
+       FROM user_recordings r WHERE r.id = ? AND r.user_id = ?`,
+      [req.params.id, req.user.id],
+    );
+    if (!recording) return res.status(404).json({ error: "Recording not found." });
+    if (!feedbackService.capabilities().judgeAvailable) {
+      return res.status(503).json({ error: "AI feedback is not configured." });
+    }
+    const feedback = await feedbackService.getFeedback(req.params.id, req.user.id);
+    if (!feedback?.transcript_text) {
+      return res.status(400).json({ error: "This recording does not have a transcript yet." });
+    }
+    const messages = await feedbackService.getMessages(req.params.id, req.user.id);
+    const lesson = findLesson(recording.lesson_key);
+    const { reflection, previousTakes } = await feedbackService.getJudgeContext(
+      recording,
+      req.user.id,
+    );
+    const payload = feedbackService.feedbackPayload(feedback);
+    const assistantContent = await feedbackJudge.askFollowUp({
+      recording,
+      lesson,
+      transcript: feedback.transcript_text,
+      segments: payload.segments || [],
+      metrics: payload.metrics,
+      reflection,
+      previousTakes,
+      verdict: payload.verdict,
+      messages,
+      question: content.trim(),
+      model: feedback.model || feedbackService.capabilities().model,
+    });
+    await run(
+      `INSERT INTO recording_feedback_messages
+        (recording_id, user_id, role, content, created_at)
+       VALUES (?, ?, 'user', ?, CURRENT_TIMESTAMP)`,
+      [recording.id, req.user.id, content.trim()],
+    );
+    await run(
+      `INSERT INTO recording_feedback_messages
+        (recording_id, user_id, role, content, created_at)
+       VALUES (?, ?, 'assistant', ?, CURRENT_TIMESTAMP)`,
+      [recording.id, req.user.id, String(assistantContent)],
+    );
+    const savedMessages = await feedbackService.getMessages(recording.id, req.user.id);
+    return res.json({
+      userMessage: savedMessages.at(-2),
+      assistantMessage: savedMessages.at(-1),
+      messages: savedMessages,
+    });
+  } catch {
+    return res.status(500).json({ error: "Could not answer the feedback question." });
+  }
+});
 
 app.get("/api/recordings/:id/media", async (req, res) => {
   if (!validRecordingId(req.params.id))
@@ -717,4 +893,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { app, ready };
+module.exports = { app, ready, setFeedbackDeps };

@@ -36,7 +36,7 @@ Open any lesson and use **Record your practice** below the exercise. Choose came
 - Leaving the lesson stops capture and keeps the unsaved preview until you reload or close the tab. Save or download before leaving the app. Failed saves retain your take for retry.
 - Saved recordings are stored with progress in `data/workshop.db`, including in the existing Docker data volume. Back up that database to preserve recordings. The app isolates recordings by account, but anyone with database or backup access can read them.
 
-Use the guided prompts for self-review; the app does not generate automated speaking feedback.
+When local Whisper is configured, Speakwell can create a transcript and deterministic delivery metrics for saved recordings. Set `ANTHROPIC_API_KEY` to enable the optional Claude speaking judge and follow-up coaching chat.
 
 ## Browser flow check
 
@@ -73,6 +73,9 @@ The server reads these optional environment variables:
 | `WHISPER_BIN` | auto-resolved | Optional `whisper-cli` or `whisper-cpp` executable path |
 | `FFMPEG_BIN` | auto-resolved | Optional `ffmpeg` executable path |
 | `WHISPER_TIMEOUT_MS` | `300000` | Timeout in milliseconds for each local transcription command |
+| `ANTHROPIC_API_KEY` | unset | Enables Claude-based recording feedback and follow-up coaching |
+| `ANTHROPIC_MODEL` | `claude-sonnet-4-5` | Anthropic model used for recording feedback |
+| `AUTO_FEEDBACK` | enabled | Set to `false` to disable background feedback after saving a recording |
 
 Example:
 
@@ -80,11 +83,10 @@ Example:
 PORT=4000 DATA_DIR=/tmp/speakwell-data npm start
 ```
 
-The Stage 1 feedback foundation includes a local whisper.cpp runner and
-deterministic delivery metrics, but is not yet exposed through the app UI or API.
-Transcription requires ffmpeg, whisper.cpp, and a local GGML model file. The
-metrics configuration helpers accept a comma-separated filler-word value and a
-positive pause-threshold value; both have built-in defaults.
+Transcription requires ffmpeg, whisper.cpp, and a local GGML model file. Without
+`ANTHROPIC_API_KEY`, the feedback API still provides transcript and deterministic
+delivery metrics. The metrics configuration helpers accept a comma-separated
+filler-word value and a positive pause-threshold value; both have built-in defaults.
 
 The database contains workshop progress, practice logs, and saved recordings. Back it up before moving or resetting an installation.
 
