@@ -110,7 +110,11 @@ async function submitAuth(event) {
 }
 
 async function loadCourse() {
-  [course, logs] = await Promise.all([api("/api/course"), api("/api/logs")]);
+  [course, logs] = await Promise.all([
+    api("/api/course"),
+    api("/api/logs"),
+    recordings.configureFeedback(),
+  ]);
   render();
 }
 
@@ -149,6 +153,7 @@ function canonicalizeHash() {
 }
 
 function render() {
+  recordings.dispose();
   document.querySelector("#topbar-username").textContent = authUser?.name || "";
   canonicalizeHash();
   const hash = location.hash;
@@ -400,6 +405,7 @@ function neighbor(lesson, offset) {
 }
 
 function renderSession() {
+  recordings.dispose();
   const { lesson, step } = session;
   const previous = neighbor(lesson, -1);
   const next = neighbor(lesson, 1);
@@ -564,6 +570,8 @@ main.addEventListener("click", async (event) => {
       break;
     case "back-prepare":
       recordings.stop();
+      recordings.dispose();
+      recordings.resetFeedback();
       stopTimer();
       session.step = 0;
       renderSession();

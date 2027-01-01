@@ -4,6 +4,14 @@ const corePracticeLoop = [
   "Listen (Audio Only): Review fillers, vocal variety, and pacing."
 ];
 
+const speakingRubricCriteria = {
+  clarity: "How clearly the speaker communicates ideas and language.",
+  structure: "How logically the ideas are ordered and signposted.",
+  deliveryPace: "How well the speaking pace supports listener comprehension.",
+  fillerControl: "How intentionally the speaker uses pauses rather than fillers.",
+  lessonGoalFit: "How well the speech demonstrates this lesson's stated goal.",
+};
+
 const modules = [
   {
     "number": 1,
@@ -1531,4 +1539,5 @@ module.exports = {
   legacyLesson,
   modules,
   pillars: modules.map((module) => module.pillar),
+  speakingRubricCriteria,
 };

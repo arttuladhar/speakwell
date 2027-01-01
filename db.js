@@ -105,10 +105,40 @@ async function initDb() {
       blob_url TEXT NOT NULL, blob_pathname TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )`);
     await applyLessonKeyMigration({ run, get, all, isPostgres: true });
+    await run(`CREATE TABLE IF NOT EXISTS recording_feedback (
+      recording_id TEXT PRIMARY KEY REFERENCES user_recordings(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      status TEXT NOT NULL DEFAULT 'pending',
+      error_message TEXT,
+      transcript_text TEXT,
+      segments_json TEXT,
+      metrics_json TEXT,
+      verdict_json TEXT,
+      model TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )`);
+    await run(`CREATE TABLE IF NOT EXISTS recording_feedback_messages (
+      id BIGSERIAL PRIMARY KEY,
+      recording_id TEXT NOT NULL REFERENCES user_recordings(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      role TEXT NOT NULL,
+      content TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )`);
+    await run(
+      `CREATE INDEX IF NOT EXISTS recording_feedback_user_recording_idx
+       ON recording_feedback (user_id, recording_id)`,
+    );
+    await run(
+      `CREATE INDEX IF NOT EXISTS recording_feedback_messages_recording_user_id_idx
+       ON recording_feedback_messages (recording_id, user_id, id)`,
+    );
     await seedCourseDays();
     return;
   }
 
+  await run("PRAGMA foreign_keys = ON");
   await run(`CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
     password_hash TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -158,6 +188,35 @@ async function initDb() {
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, FOREIGN KEY(user_id) REFERENCES users(id)
   )`);
   await applyLessonKeyMigration({ run, get, all, isPostgres: false });
+  await run(`CREATE TABLE IF NOT EXISTS recording_feedback (
+    recording_id TEXT PRIMARY KEY REFERENCES user_recordings(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    status TEXT NOT NULL DEFAULT 'pending',
+    error_message TEXT,
+    transcript_text TEXT,
+    segments_json TEXT,
+    metrics_json TEXT,
+    verdict_json TEXT,
+    model TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`);
+  await run(`CREATE TABLE IF NOT EXISTS recording_feedback_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    recording_id TEXT NOT NULL REFERENCES user_recordings(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  )`);
+  await run(
+    `CREATE INDEX IF NOT EXISTS recording_feedback_user_recording_idx
+     ON recording_feedback (user_id, recording_id)`,
+  );
+  await run(
+    `CREATE INDEX IF NOT EXISTS recording_feedback_messages_recording_user_id_idx
+     ON recording_feedback_messages (recording_id, user_id, id)`,
+  );
   await seedCourseDays();
 }
 

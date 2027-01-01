@@ -8,8 +8,14 @@ services:
     environment:
       - PORT=3000
       - NODE_ENV=production
+      - WHISPER_MODEL=${WHISPER_MODEL:-/app/models/ggml-base.en.bin}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - ANTHROPIC_MODEL=${ANTHROPIC_MODEL:-claude-sonnet-4-5}
+      - FILLER_WORDS=${FILLER_WORDS:-}
+      - PAUSE_THRESHOLD_SECONDS=${PAUSE_THRESHOLD_SECONDS:-1.5}
     volumes:
       - workshop-data:/app/data
+      - ./models:/app/models:ro
 
 volumes:
   workshop-data:

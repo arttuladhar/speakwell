@@ -12,6 +12,7 @@ data/*.sqlite3
 *.log
 uploads/
 recordings/
+models/
 
 # Dependencies and generated output
 node_modules/
