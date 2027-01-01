@@ -2,7 +2,7 @@
 
 Interactive local web app for guided speaking practice, organized as six pillar modules. The exercises began as a Joplin "10 Day Public Speaking Mastery Course" note and now live inside those modules.
 
-Speakwell is designed for local or trusted-network use. It provides local user accounts and session-based authentication, but not automated speaking feedback.
+Speakwell is designed for local or trusted-network use. It provides local user accounts and session-based authentication, with optional local whisper.cpp transcription, delivery metrics, and Claude AI coaching.
 
 ## Requirements
 
@@ -21,6 +21,7 @@ Speakwell is designed for local or trusted-network use. It provides local user a
 - Lesson-specific supporting articles and in-app practice cards in preparation and reflection
 - In-app camera + microphone or audio-only recording, previews, uploads, and saved playback
 - Recording downloads and deletion from each lesson and the practice journal
+- Optional local transcription and deterministic speaking metrics, plus a Claude AI judge and follow-up chat when configured
 - Pauseable practice timer and exercise reminders
 - Session reflections, confidence, energy, and overall self-ratings
 - Progress milestones and a chronological practice journal
@@ -36,7 +37,9 @@ Open any lesson and use **Record your practice** below the exercise. Choose came
 - Leaving the lesson stops capture and keeps the unsaved preview until you reload or close the tab. Save or download before leaving the app. Failed saves retain your take for retry.
 - Saved recordings are stored with progress in `data/workshop.db`, including in the existing Docker data volume. Back up that database to preserve recordings. The app isolates recordings by account, but anyone with database or backup access can read them.
 
-When local Whisper is configured, Speakwell can create a transcript and deterministic delivery metrics for saved recordings. Set `ANTHROPIC_API_KEY` to enable the optional Claude speaking judge and follow-up coaching chat.
+When whisper.cpp and ffmpeg are configured, saved takes can receive a local transcript and deterministic delivery metrics (pace, filler words, and pauses). Feedback starts automatically by default; use **Get feedback** or **Retry feedback** as needed, and open the scorecard from the lesson or journal. Set `ANTHROPIC_API_KEY` to enable the optional Claude judge and follow-up coaching chat. Without a key, transcripts and metrics remain available. On Vercel, local transcription is generally unavailable unless the required binaries and model are provided; recording and existing feedback remain accessible.
+
+**Privacy:** Transcription runs locally via whisper.cpp; audio files stay on your server and are not sent to Anthropic. Enabling the AI judge sends transcripts, delivery metrics, lesson reflections, previous-take summaries, and follow-up questions to Anthropic's Claude API. Recordings and transcripts are sensitive: restrict access to your server, database, and backups.
 
 ## Browser flow check
 
@@ -69,13 +72,15 @@ The server reads these optional environment variables:
 | `PORT` | `3000` | HTTP port used by the server |
 | `DATA_DIR` | `./data` | Directory containing the SQLite database |
 | `DISABLE_MOCK_USER` | unset | Set to `true` to skip seeding the local mock user outside production |
-| `WHISPER_MODEL` | unset | Path to a local whisper.cpp GGML `.bin` model |
-| `WHISPER_BIN` | auto-resolved | Optional `whisper-cli` or `whisper-cpp` executable path |
-| `FFMPEG_BIN` | auto-resolved | Optional `ffmpeg` executable path |
+| `WHISPER_BIN` | auto-resolved (`/usr/local/bin/whisper-cli` in Docker) | Path to `whisper-cli` or `whisper-cpp` |
+| `WHISPER_MODEL` | unset (`/app/models/ggml-base.en.bin` in Docker) | Path to a local whisper.cpp GGML `.bin` model |
+| `FFMPEG_BIN` | auto-resolved (`/usr/bin/ffmpeg` in Docker) | Path to `ffmpeg` |
 | `WHISPER_TIMEOUT_MS` | `300000` | Timeout in milliseconds for each local transcription command |
+| `FILLER_WORDS` | `um, uh, like, you know, so, actually, basically, right, i mean, kind of, sort of, literally` | Comma-separated filler words or phrases counted in the transcript |
+| `PAUSE_THRESHOLD_SECONDS` | `1.5` | Minimum gap between transcript segments counted as a long pause |
+| `AUTO_FEEDBACK` | enabled | Set to `false` to disable background feedback after saving a recording |
 | `ANTHROPIC_API_KEY` | unset | Enables Claude-based recording feedback and follow-up coaching |
 | `ANTHROPIC_MODEL` | `claude-sonnet-4-5` | Anthropic model used for recording feedback |
-| `AUTO_FEEDBACK` | enabled | Set to `false` to disable background feedback after saving a recording |
 
 Example:
 
@@ -84,9 +89,7 @@ PORT=4000 DATA_DIR=/tmp/speakwell-data npm start
 ```
 
 Transcription requires ffmpeg, whisper.cpp, and a local GGML model file. Without
-`ANTHROPIC_API_KEY`, the feedback API still provides transcript and deterministic
-delivery metrics. The metrics configuration helpers accept a comma-separated
-filler-word value and a positive pause-threshold value; both have built-in defaults.
+`ANTHROPIC_API_KEY`, transcript and deterministic delivery metrics remain available.
 
 The database contains workshop progress, practice logs, and saved recordings. Back it up before moving or resetting an installation.
 
@@ -111,6 +114,19 @@ npm start
 
 Open: `http://localhost:3000`
 
+### Optional local transcription (macOS/Linux)
+
+Install ffmpeg and whisper.cpp, then download a model. For example, on macOS with Homebrew:
+
+```bash
+brew install ffmpeg whisper-cpp
+mkdir -p models
+curl -L --fail -o models/ggml-base.en.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin
+WHISPER_MODEL="$PWD/models/ggml-base.en.bin" npm start
+```
+
+On Linux, install ffmpeg and build whisper.cpp v1.8.2 with CMake and a C++ compiler (see [whisper.cpp](https://github.com/ggerganov/whisper.cpp/tree/v1.8.2)), then download the model using the same `mkdir` and `curl` commands. Set `WHISPER_BIN` to the built `build/bin/whisper-cli` if it is not on `PATH`, and start with `WHISPER_MODEL="$PWD/models/ggml-base.en.bin" npm start`. Set `ANTHROPIC_API_KEY` in the environment before starting to enable Claude; never commit it.
+
 ### Mock user
 
 Outside production (no `NODE_ENV=production` or `VERCEL=1`), the server automatically creates a fixed local account on startup so you can sign in immediately without registering:
@@ -123,11 +139,18 @@ Set `DISABLE_MOCK_USER=true` to skip seeding this account. Do not rely on the mo
 
 ## Run with Docker
 
+Download the model on the Docker host first (the ignored `models/` directory is not included in the image):
+
+```bash
+mkdir -p models
+curl -L --fail -o models/ggml-base.en.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin
+```
+
 From this project directory:
 
 ```bash
 docker build -t public-speaking-workshop:latest .
-docker run -d --name public-speaking-workshop -p 3000:3000 -v workshop-data:/app/data public-speaking-workshop:latest
+docker run -d --name public-speaking-workshop -p 3000:3000 -v workshop-data:/app/data -v "$PWD/models:/app/models:ro" public-speaking-workshop:latest
 ```
 
 Open: `http://localhost:3000`
@@ -137,6 +160,8 @@ Open: `http://localhost:3000`
 ```bash
 docker compose up -d --build
 ```
+
+Compose mounts `./models` read-only. Export `ANTHROPIC_API_KEY` before starting to enable the judge; `WHISPER_MODEL`, `ANTHROPIC_MODEL`, `FILLER_WORDS`, and `PAUSE_THRESHOLD_SECONDS` may also be set in the host environment or an uncommitted `.env` file. An overridden model path must exist inside the container. To set `AUTO_FEEDBACK` or `WHISPER_TIMEOUT_MS` with Compose, add them to the service's environment configuration. Without a model, recording and playback work normally but new transcription is unavailable.
 
 Stop:
 
