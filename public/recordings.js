@@ -2,6 +2,10 @@
 window.recordings = (() => {
   const { escapeHtml } = window.ui;
   const takes = new Map();
+  const libraries = new Set();
+  let capabilities = null;
+  let capabilityError = "";
+  let capabilityRequest;
   const MAX_BYTES = 50 * 1024 * 1024;
   const types = [
     "video/webm",
@@ -38,6 +42,20 @@ window.recordings = (() => {
     if (directUpload === undefined)
       directUpload = request("/api/config");
     return directUpload;
+  }
+  async function configureFeedback() {
+    if (!capabilityRequest) {
+      capabilityRequest = request("/api/feedback/capabilities")
+        .then((result) => {
+          capabilities = result;
+          capabilityError = "";
+        })
+        .catch((error) => {
+          capabilities = null;
+          capabilityError = `Could not load feedback availability: ${error.message}`;
+        });
+    }
+    return capabilityRequest;
   }
   async function checksum(blob) {
     const digest = await crypto.subtle.digest("SHA-256", await blob.arrayBuffer());
@@ -84,8 +102,166 @@ window.recordings = (() => {
       '<h3>Saved recordings</h3><div class="saved-takes" aria-live="polite">Loading recordings…</div>';
     const list = root.querySelector(".saved-takes");
     let version = 0;
-    root.refresh = async () => {
+    const timers = new Set();
+    const clearTimers = () => {
+      timers.forEach(clearTimeout);
+      timers.clear();
+    };
+    root.dispose = () => {
+      version++;
+      clearTimers();
+      libraries.delete(root);
+    };
+    function feedbackControl(article, row, current, checkAutomatic) {
+      const container = article.querySelector(".take-feedback");
+      const id = encodeURIComponent(row.id);
+      const url = `/api/recordings/${id}/feedback`;
+      let payload = { feedback: null, messages: [] };
+      let expanded = false;
+      let busy = Boolean(row.feedbackStatus);
+      let chatting = false;
+      let lastRendered = "";
+      const pending = (status) => ["pending", "transcribing", "judging"].includes(status);
+      const labels = {
+        pending: "Pending",
+        transcribing: "Transcribing…",
+        judging: "Judging…",
+        completed: "Ready",
+        failed: "Failed",
+      };
+      function draw(error = "") {
+        if (current !== version) return;
+        const feedback = payload.feedback;
+        const status = feedback?.status || row.feedbackStatus;
+        const oldInput = container.querySelector("textarea")?.value || "";
+        const segmentsOpen = container.querySelector("details")?.open || false;
+        if (capabilityError && !feedback && !status) {
+          container.innerHTML = `<p class="form-error" role="alert">${escapeHtml(capabilityError)}</p>`;
+          return;
+        }
+        if (!capabilities?.transcriptionAvailable && !feedback && !status) {
+          container.innerHTML = '<p class="recording-hint">Feedback unavailable on this deployment.</p>';
+          return;
+        }
+        const canStart = capabilities?.transcriptionAvailable ||
+          (capabilities?.judgeAvailable && feedback?.transcriptText);
+        const button = !feedback && !status ? "Get feedback" :
+          status === "failed" && canStart ? "Retry feedback" :
+          expanded ? "Hide feedback" : "Show feedback";
+        container.innerHTML = `<div class="feedback-header"><span class="status ${status === "completed" ? "ready" : ""}">${escapeHtml(labels[status] || "Pending")}</span><button class="button secondary" type="button" data-feedback-action ${busy ? "disabled" : ""} aria-expanded="${expanded}">${button}</button></div>${error || (!expanded && feedback?.errorMessage) ? `<p class="form-error" role="alert">${escapeHtml(error || feedback.errorMessage)}</p>` : ""}${expanded ? `<div class="feedback-panel">${views.renderFeedback(feedback, payload.messages, capabilities || {}, escapeHtml)}</div>` : ""}`;
+        const input = container.querySelector("textarea");
+        if (input) input.value = oldInput;
+        const details = container.querySelector("details");
+        if (details) details.open = segmentsOpen;
+      }
+      async function load() {
+        if (current !== version) return;
+        try {
+          const next = await request(url);
+          if (current !== version) return;
+          busy = false;
+          payload = next;
+          row.feedbackStatus = next.feedback?.status || null;
+          const serialized = JSON.stringify(next);
+          if (serialized !== lastRendered && !chatting) {
+            lastRendered = serialized;
+            draw();
+          }
+          if (pending(next.feedback?.status)) {
+            const timer = setTimeout(() => {
+              timers.delete(timer);
+              load();
+            }, 2000);
+            timers.add(timer);
+          }
+        } catch (error) {
+          busy = false;
+          draw(`Could not load feedback: ${error.message}`);
+          if (current === version) {
+            container.insertAdjacentHTML("beforeend", '<button class="button secondary" type="button" data-feedback-reload>Retry loading feedback</button>');
+          }
+        }
+      }
+      container.addEventListener("click", async (event) => {
+        if (event.target.closest("[data-feedback-reload]")) {
+          lastRendered = "";
+          return load();
+        }
+        if (!event.target.closest("[data-feedback-action]") || busy || chatting) return;
+        const status = payload.feedback?.status || row.feedbackStatus;
+        if (!status || (status === "failed" &&
+            (capabilities?.transcriptionAvailable || (capabilities?.judgeAvailable && payload.feedback?.transcriptText)))) {
+          busy = true;
+          draw();
+          try {
+            payload.feedback = await request(url, { method: "POST" });
+            if (current !== version) return;
+            row.feedbackStatus = payload.feedback?.status;
+            expanded = true;
+            busy = false;
+            lastRendered = "";
+            draw();
+            await load();
+          } catch (error) {
+            busy = false;
+            draw(error.message);
+          }
+        } else {
+          expanded = !expanded;
+          draw();
+        }
+      });
+      container.addEventListener("submit", async (event) => {
+        if (!event.target.matches(".feedback-chat")) return;
+        event.preventDefault();
+        const form = event.target;
+        const input = form.elements.content;
+        const button = form.querySelector("button");
+        const error = form.querySelector(".form-error");
+        chatting = true;
+        container.querySelector("[data-feedback-action]").disabled = true;
+        button.disabled = true;
+        button.textContent = "Asking…";
+        error.textContent = "";
+        try {
+          const result = await request(`${url}/messages`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ content: input.value }),
+          });
+          if (current !== version) return;
+          payload.messages = result.messages;
+          chatting = false;
+          input.value = "";
+          lastRendered = JSON.stringify(payload);
+          draw();
+        } catch (failure) {
+          chatting = false;
+          error.textContent = failure.message;
+          button.disabled = false;
+          button.textContent = "Ask coach";
+          const action = container.querySelector("[data-feedback-action]");
+          if (action) action.disabled = false;
+        }
+      });
+      draw();
+      if (row.feedbackStatus) load();
+      else if (checkAutomatic && capabilities?.transcriptionAvailable) {
+        const timer = setTimeout(() => {
+          timers.delete(timer);
+          if (current === version && !payload.feedback && !busy) {
+            busy = true;
+            draw();
+            load();
+          }
+        }, 2000);
+        timers.add(timer);
+      }
+    }
+    root.refresh = async (newRecordingId) => {
       const current = ++version;
+      clearTimers();
+      libraries.add(root);
       try {
         const rows = await request(
           `/api/recordings${lessonKey ? `?lesson=${encodeURIComponent(lessonKey)}` : ""}`,
@@ -95,10 +271,14 @@ window.recordings = (() => {
           ? rows
               .map((row) => {
                 const label = takeLabel(row);
-                return `<article class="saved-take"><div class="recording-meta"><strong>${escapeHtml(label)} · ${row.mime_type.startsWith("video/") ? "Video" : "Audio"}</strong><span>${escapeHtml(recordedAt(row.created_at))}</span></div>${player(row.mime_type, `/api/recordings/${row.id}/media`, `Saved recording for ${label}`)}<div class="recording-meta"><span>${row.duration_seconds ? time(row.duration_seconds) + " · " : ""}${(row.size_bytes / 1024 / 1024).toFixed(1)} MB</span><a href="/api/recordings/${row.id}/media?download=1" download>Download</a><button class="text-button" data-delete="${row.id}" aria-label="Delete recording from ${escapeHtml(label)}">Delete</button></div><p class="form-error" role="alert"></p></article>`;
+                const id = encodeURIComponent(row.id);
+                return `<article class="saved-take"><div class="recording-meta"><strong>${escapeHtml(label)} · ${row.mime_type.startsWith("video/") ? "Video" : "Audio"}</strong><span>${escapeHtml(recordedAt(row.created_at))}</span></div>${player(row.mime_type, `/api/recordings/${id}/media`, `Saved recording for ${label}`)}<div class="recording-meta"><span>${row.duration_seconds ? time(row.duration_seconds) + " · " : ""}${(row.size_bytes / 1024 / 1024).toFixed(1)} MB</span><a href="/api/recordings/${id}/media?download=1" download>Download</a><button class="text-button" data-delete="${escapeHtml(row.id)}" aria-label="Delete recording from ${escapeHtml(label)}">Delete</button></div><p class="form-error" role="alert"></p><div class="take-feedback"></div></article>`;
               })
               .join("")
           : '<p class="recording-hint">No saved recordings yet. Record or upload a take from a lesson.</p>';
+        list.querySelectorAll(".saved-take").forEach((article, index) =>
+          feedbackControl(article, rows[index], current, rows[index].id === newRecordingId),
+        );
       } catch (error) {
         if (current === version)
           list.innerHTML = `<p class="form-error" role="alert">${escapeHtml(error.message)}</p><button class="button secondary" data-reload>Retry loading recordings</button>`;
@@ -115,7 +295,7 @@ window.recordings = (() => {
         return;
       button.disabled = true;
       try {
-        await request(`/api/recordings/${button.dataset.delete}`, {
+        await request(`/api/recordings/${encodeURIComponent(button.dataset.delete)}`, {
           method: "DELETE",
         });
         await root.refresh();
@@ -343,7 +523,7 @@ window.recordings = (() => {
       state.message = persisted
         ? "Recording saved. You can replay it below or in your journal."
         : "Recording uploaded and is finishing up. Refresh the list below in a moment if it isn’t there yet.";
-      await state.library.refresh();
+      if (state.root.isConnected) await state.library.refresh(state.id);
     } catch (error) {
       state.error = `${error.message} Your unsaved take is still here; retry Save recording or download a copy.`;
     } finally {
@@ -447,6 +627,13 @@ window.recordings = (() => {
     }
   });
   return {
+    configureFeedback,
+    dispose: () => [...libraries].forEach((root) => root.dispose()),
+    resetFeedback: () => {
+      capabilities = null;
+      capabilityError = "";
+      capabilityRequest = undefined;
+    },
     mount,
     stop: () =>
       takes.forEach((state) => {

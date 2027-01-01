@@ -26,6 +26,21 @@ const { modules, legacyLesson, corePracticeLoop, legacyDayToLessonKey } = requir
     const lessons = () => course.modules.flatMap((module) => module.lessons);
     const logs = [];
     let failCompletion = true;
+    let feedbackCapabilities = { transcriptionAvailable: false, judgeAvailable: false };
+    let recordingRows = [];
+    let feedback = null;
+    let feedbackMessages = [];
+    let feedbackGets = 0;
+    let finishFeedback = false;
+    const verdict = {
+      overallScore: 8,
+      summary: "<script>unsafe verdict</script>",
+      rubric: Object.fromEntries(["clarity", "structure", "deliveryPace", "fillerControl", "lessonGoalFit"].map((key) => [key, { score: 4, justification: "Thoughtful delivery" }])),
+      strengths: ["Clear message"],
+      improvements: ["Pause"],
+      nextDrill: "Practice again",
+      progressNote: "Making progress",
+    };
     await page.route("**/api/**", async (route) => {
       const request = route.request(),
         url = new URL(request.url());
@@ -36,7 +51,37 @@ const { modules, legacyLesson, corePracticeLoop, legacyDayToLessonKey } = requir
           email: "fixture@example.com",
           name: "Fixture Speaker",
         };
-      else if (url.pathname === "/api/recordings") result = [];
+      else if (url.pathname === "/api/feedback/capabilities") result = feedbackCapabilities;
+      else if (url.pathname === "/api/recordings") result = recordingRows;
+      else if (/^\/api\/recordings\/[^/]+\/media$/.test(url.pathname))
+        return route.fulfill({ status: 404, body: "Fixture media unavailable" });
+      else if (/^\/api\/recordings\/[^/]+\/feedback\/messages$/.test(url.pathname)) {
+        feedbackMessages = [
+          ...feedbackMessages,
+          { role: "user", content: request.postDataJSON().content },
+          { role: "assistant", content: "<img src=x onerror=alert(1)> coaching" },
+        ];
+        result = { messages: feedbackMessages };
+      } else if (/^\/api\/recordings\/[^/]+\/feedback$/.test(url.pathname)) {
+        if (request.method() === "POST") {
+          feedback = { status: "pending" };
+          recordingRows[0].feedbackStatus = "pending";
+          result = feedback;
+        } else {
+          feedbackGets++;
+          if (finishFeedback && feedback?.status === "pending") {
+            feedback = {
+              status: "completed",
+              transcriptText: "<script>unsafe transcript</script>",
+              segments: [{ start: 0, end: 2, text: "Hello" }],
+              metrics: { wordsPerMinute: 60, durationSeconds: 2, wordCount: 2, fillerWords: { total: 1, byWord: { um: 1 } }, pauses: { count: 1, longestSeconds: 2 } },
+              verdict,
+            };
+            recordingRows[0].feedbackStatus = "completed";
+          }
+          result = { feedback, messages: feedbackMessages, capabilities: feedbackCapabilities };
+        }
+      }
       else if (url.pathname === "/api/config")
         result = { directRecordingUpload: false, recordingUploadError: null };
       else if (url.pathname === "/api/course") result = course;
@@ -248,6 +293,58 @@ const { modules, legacyLesson, corePracticeLoop, legacyDayToLessonKey } = requir
       false,
     );
     assert.equal(logs.length, 1);
+    recordingRows = [{
+      id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", lesson_key: "1.1",
+      mime_type: "audio/webm", size_bytes: 1024, duration_seconds: 2,
+      created_at: "2026-09-08 12:00:00", feedbackStatus: null,
+    }];
+    await page.reload();
+    await page.getByText("Feedback unavailable on this deployment.").waitFor();
+    assert.equal(await page.getByRole("link", { name: "Download", exact: true }).count(), 1);
+    feedbackCapabilities = { transcriptionAvailable: true, judgeAvailable: true };
+    await page.reload();
+    await page.getByRole("button", { name: "Get feedback" }).click();
+    await page.getByText("Pending", { exact: true }).waitFor();
+    finishFeedback = true;
+    await page.getByText("Ready", { exact: true }).waitFor({ timeout: 5000 });
+    await page.getByText("<script>unsafe transcript</script>").waitFor();
+    await page.getByText("<script>unsafe verdict</script>").waitFor();
+    assert.equal(await page.locator(".take-feedback script").count(), 0);
+    assert.equal(await page.locator(".feedback-rubric > div").count(), 5);
+    await page.getByText("Timestamped segments").click();
+    await page.getByText("0.0–2.0s").waitFor();
+    await page.getByLabel("Ask a follow-up question").fill("<b>Question</b>");
+    await page.getByRole("button", { name: "Ask coach" }).click();
+    await page.getByText("<img src=x onerror=alert(1)> coaching").waitFor();
+    assert.equal(await page.locator(".take-feedback img").count(), 0);
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.getByRole("link", { name: "Practice journal", exact: true }).click();
+    await page.getByRole("button", { name: "Show feedback" }).click();
+    await page.getByText("<b>Question</b>").waitFor();
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    feedbackCapabilities = { transcriptionAvailable: false, judgeAvailable: false };
+    feedback.verdict = null;
+    await page.reload();
+    await page.getByRole("button", { name: "Show feedback" }).click();
+    await page.getByText("AI judging requires ANTHROPIC_API_KEY.").waitFor();
+    await page.getByText("<script>unsafe transcript</script>").waitFor();
+    assert.equal(await page.locator(".feedback-chat").count(), 0);
+    feedbackCapabilities = { transcriptionAvailable: true, judgeAvailable: true };
+    feedback = { status: "failed", errorMessage: "Try again." };
+    recordingRows[0].feedbackStatus = "failed";
+    finishFeedback = false;
+    await page.reload();
+    await page.getByRole("button", { name: "Retry feedback" }).click();
+    await page.getByText("Pending", { exact: true }).waitFor();
+    feedback = { status: "pending" };
+    recordingRows[0].feedbackStatus = "pending";
+    finishFeedback = false;
+    await page.reload();
+    await page.getByText("Pending", { exact: true }).waitFor();
+    await page.getByRole("link", { name: "My workshop", exact: true }).click();
+    const getsAfterNavigation = feedbackGets;
+    await page.waitForTimeout(2300);
+    assert.equal(feedbackGets, getsAfterNavigation, "Polling stops after navigation");
     assert.deepEqual(errors, []);
     console.log(
       "PASS: module and lesson screens, legacy day links, Back/Forward, retained drafts, auto-paused timers, resources, completion retries, journal, validation, and mobile layouts.",

@@ -1525,6 +1525,100 @@ video.recording-player {
   padding: 15px;
   border-radius: 12px;
   margin-top: 12px;
+  min-width: 0;
+}
+.take-feedback {
+  border-top: 1px solid var(--line);
+  margin-top: 12px;
+  padding-top: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.feedback-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+.feedback-header .button {
+  padding: 8px 12px;
+}
+.feedback-panel {
+  color: #405347;
+  font-size: 12px;
+  line-height: 1.7;
+}
+.feedback-panel section {
+  border-top: 1px solid var(--line);
+  margin-top: 16px;
+  padding-top: 12px;
+}
+.feedback-panel h4,
+.feedback-panel h5 {
+  margin: 6px 0 8px;
+  color: #304c3b;
+}
+.feedback-panel h4 {
+  font-size: 14px;
+}
+.feedback-panel h5 {
+  font-size: 12px;
+}
+.feedback-panel ul {
+  padding-left: 20px;
+}
+.feedback-metrics,
+.feedback-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.feedback-metrics span,
+.feedback-chips span,
+.feedback-score {
+  background: #eaf3e9;
+  border-radius: 8px;
+  padding: 5px 9px;
+}
+.feedback-chips {
+  margin-top: 8px;
+}
+.feedback-chips span {
+  background: #fff;
+}
+.feedback-text,
+.feedback-message p,
+.feedback-drill p,
+.feedback-rubric p {
+  white-space: pre-wrap;
+  margin: 5px 0 10px;
+}
+.feedback-segments span {
+  color: var(--green);
+  font-variant-numeric: tabular-nums;
+}
+.feedback-rubric > div {
+  border-bottom: 1px solid var(--line);
+  padding: 8px 0;
+}
+.feedback-rubric strong span {
+  color: var(--green);
+}
+.feedback-drill,
+.feedback-message {
+  background: #eef4ea;
+  border-radius: 9px;
+  padding: 12px;
+  margin: 8px 0;
+}
+.feedback-message p,
+.feedback-drill p {
+  margin-bottom: 0;
+}
+.feedback-chat textarea {
+  display: block;
+  margin-top: 7px;
+  max-width: 100%;
 }
 .recording-meta {
   display: flex;

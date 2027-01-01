@@ -336,3 +336,27 @@ test("new recordings start automatic feedback asynchronously when enabled", asyn
   assert.equal(feedback.status, "completed");
   assert.equal(feedback.transcriptText, "Automatic feedback is ready.");
 });
+
+test("configured filler words and pause threshold affect saved metrics", async () => {
+  process.env.AUTO_FEEDBACK = "false";
+  transcriptionAvailable = true;
+  judgeAvailable = false;
+  setFeedbackDeps({
+    whisper: whisperMock,
+    judge: judgeMock,
+    env: { ...process.env, FILLER_WORDS: "well", PAUSE_THRESHOLD_SECONDS: "3" },
+  });
+  transcribeAudioBuffer = async () => ({
+    text: "well um well",
+    segments: [{ start: 0, end: 1 }, { start: 3, end: 4 }],
+  });
+  const id = await createRecording();
+  await request(`/api/recordings/${id}/feedback`, userCookie, {
+    method: "POST",
+    body: "{}",
+  });
+  const result = await waitForCompleted(id);
+  assert.deepEqual(result.metrics.fillerWords.byWord, { well: 2 });
+  assert.equal(result.metrics.pauses.count, 0);
+  assert.equal(result.metrics.pauses.thresholdSeconds, 3);
+});
